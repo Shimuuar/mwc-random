@@ -8,7 +8,7 @@ import Data.Word
 import System.Random.Stateful
 #if MIN_VERSION_random(1,3,0)
 import Control.Monad.ST (stToIO)
-import qualified System.Random.Stateful as Random (SeedGen(..), fillByteArrayST)
+import qualified System.Random.Stateful as Random (fillByteArrayST)
 #endif
 
 

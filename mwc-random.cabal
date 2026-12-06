@@ -118,6 +118,7 @@ test-suite mwc-prop-tests
     -Wall -threaded -rtsopts
   other-modules:
     TST.Utils
+    TST.MWC
   build-depends: base
                , mwc-random
                , QuickCheck                 >=2.2
