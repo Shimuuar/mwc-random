@@ -19,29 +19,7 @@ import System.Random.Stateful (StatefulGen(..))
 
 import TST.Utils
 import qualified TST.MWC
-
-----------------------------------------------------------------
---
-----------------------------------------------------------------
-
--- | Average number of events per bin for binned statistical tests
-newtype NPerBin = NPerBin Int
-
-instance IsOption NPerBin where
-  defaultValue = NPerBin 100
-  parseValue = fmap NPerBin . safeRead
-  optionName = pure "n-per-bin"
-  optionHelp = pure "Average number of events per bin"
-
-
--- | P-value for statistical test.
-newtype PValue = PValue Double
-
-instance IsOption PValue where
-  defaultValue = PValue 1e-9
-  parseValue = fmap PValue . safeRead
-  optionName = pure "pvalue"
-  optionHelp = pure "P-value for statistical test"
+import qualified TST.Distr
 
 ----------------------------------------------------------------
 --
