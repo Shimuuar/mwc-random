@@ -46,6 +46,7 @@ main = do
   g0 <- createSystemRandom
   defaultMainWithIngredients ingredients $ testGroup "mwc"
     [ TST.MWC.tests g0
+    , TST.Distr.tests
     , testCase "beta binomial mean"   $ prop_betaBinomialMean
     , testProperty "binomial is binomial" $ prop_binomial_PMF n_per_bin p_val g0
     , testProperty "Poisson is Poisson"   $ prop_Poisson_PMF  n_per_bin p_val g0
@@ -56,15 +57,8 @@ main = do
     , testCase "poisson 0" $ do
         n <- poisson 0 g0
         0 @=? n
-    , testCase "exponential endpoint" exponentialEndpoint
     ]
 
--- With the uniform word at maxBound the uniform double is exactly 1,
--- and the endpoint of the exponential distribution is +0
-exponentialEndpoint :: IO ()
-exponentialEndpoint = do
-  x <- exponential 1 (ConstGen maxBound)
-  assertBool ("expected +0.0, got " ++ show x) (x == 0 && not (isNegativeZero x))
 
 
 
