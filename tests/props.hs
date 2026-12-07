@@ -46,7 +46,7 @@ main = do
   g0 <- createSystemRandom
   defaultMainWithIngredients ingredients $ testGroup "mwc"
     [ TST.MWC.tests   g0
-    , TST.Distr.tests g0
+    , TST.Distr.tests n_per_bin p_val g0
     , testCase "beta binomial mean"   $ prop_betaBinomialMean
     , testProperty "binomial is binomial" $ prop_binomial_PMF n_per_bin p_val g0
     , testProperty "Poisson is Poisson"   $ prop_Poisson_PMF  n_per_bin p_val g0

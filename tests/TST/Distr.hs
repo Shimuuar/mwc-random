@@ -5,14 +5,15 @@ import Control.Monad
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck
+import Numeric.SpecFunctions (invErfc)
 
 import TST.Utils
 import System.Random.MWC
 import System.Random.MWC.Distributions
 
 
-tests :: GenIO -> TestTree
-tests g0 = testGroup "Distributions"
+tests :: NPerBin -> PValue -> GenIO -> TestTree
+tests n_per_bin p_value g0 = testGroup "Distributions"
   [ testGroup "exponential"
     [ testCase "endpoints" exponentialEndpoint
     ]
@@ -20,10 +21,7 @@ tests g0 = testGroup "Distributions"
     [ testCase "lambda=0" $ do
         n <- poisson 0 g0
         0 @=? n
-    , testCase "poisson mean and variance of 1"   $ prop_poissonMeanAndVar 1
-    , testCase "poisson mean and variance of 5"   $ prop_poissonMeanAndVar 5
-    , testCase "poisson mean and variance of 40"  $ prop_poissonMeanAndVar 40 
-    , testCase "poisson mean and variance of 150" $ prop_poissonMeanAndVar 150
+    , testProperty "poisson mean and variance" $ prop_poissonMeanAndVar n_per_bin p_value
     ]
   ]
 
@@ -44,20 +42,37 @@ exponentialEndpoint = do
 -- Poisson
 ----------------------------------------------------------------
 
-nSamples :: Int
-nSamples = 10000
-
-prop_poissonMeanAndVar :: Double -> IO ()
-prop_poissonMeanAndVar lambda = do
-  gen <- create
-  ss <- replicateM nSamples $ poisson lambda gen
-  let m = fromIntegral (sum ss) / fromIntegral nSamples :: Double 
-  let v = (fromIntegral (sum (map (^ 2) ss)) / fromIntegral nSamples) - (m ** 2)
-  assertBool 
-    ("True mean and var: " ++ show lambda ++ " but estimated as " ++ show (m, v) ++ " respectively") 
-    ((abs (lambda - m) / lambda < 0.025) && (abs (lambda - v) / lambda < 0.025))
-
-
+prop_poissonMeanAndVar :: NPerBin -> PValue -> Property
+prop_poissonMeanAndVar (NPerBin n_per_bin) (PValue p_val) = property $ do
+  seed <- arbitrary
+  λ    <- choose (0.25, 1000)
+  pure $ ioProperty $ do
+    gen <- restore seed
+    ks  <- replicateM n_samples $ poisson λ gen
+    -- Mean-like statistic.
+    --
+    -- It's Poisson distributed with λ=lambda * n_samples.
+    -- Normal approximation for quantiles works acceptably here
+    let sum_k = fromIntegral $ sum ks
+        n     = fromIntegral n_samples
+        n1    = λ*n - z_num * sqrt (λ*n)
+        n2    = λ*n + z_num * sqrt (λ*n)
+    -- Variance-like. Again we'll use normal distribution:
+    --   μ  = N·λ
+    --   σ² = N·(λ + 2λ²)
+    let v  = sum [ sqr (fromIntegral k - λ) | k <- ks ]
+        v1 = n*λ - z_num * sqrt (n*(λ + 2 * (sqr λ)))
+        v2 = n*λ + z_num * sqrt (n*(λ + 2 * (sqr λ)))
+    pure
+      $ counterexample ("seed   = " ++ show seed)
+      $ counterexample ("lambda = " ++ show λ)
+      $ counterexample ("sum(k) = " ++ show sum_k)
+      $ counterexample ("var    = " ++ show v)
+      $ (sum_k >= n1) && (sum_k <= n2) && (v >= v1) && (v <= v2)
+  where
+    n_samples = 100 * n_per_bin
+    sqr x = x * x
+    z_num = invErfc p_val * sqrt 2 -- Quantile for standard normal
 
 ----------------------------------------------------------------
 -- Helpers

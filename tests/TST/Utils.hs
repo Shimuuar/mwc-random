@@ -1,15 +1,18 @@
 {-# LANGUAGE CPP                   #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
+{-# OPTIONS_GHC -Wno-orphans #-}
 -- |
 -- Helpers for tests
 module TST.Utils where
 
 import Data.Word
-import System.Random.Stateful
+import qualified Data.Vector.Unboxed    as VU
+import qualified System.Random.Stateful as Random
+import System.Random.MWC
 import Test.Tasty.Options
+import Test.QuickCheck
 #if MIN_VERSION_random(1,3,0)
 import Control.Monad.ST (stToIO)
-import qualified System.Random.Stateful as Random (fillByteArrayST)
 #endif
 
 
@@ -17,7 +20,7 @@ import qualified System.Random.Stateful as Random (fillByteArrayST)
 -- | Generator which returns the same word on every draw
 newtype ConstGen = ConstGen Word64
 
-instance StatefulGen ConstGen IO where
+instance Random.StatefulGen ConstGen IO where
   uniformWord64 (ConstGen w) = return w
 #if MIN_VERSION_random(1,3,0)
   uniformByteArrayM isPinned n (ConstGen w) =
@@ -43,3 +46,7 @@ instance IsOption PValue where
   parseValue = fmap PValue . safeRead
   optionName = pure "pvalue"
   optionHelp = pure "P-value for statistical test"
+
+
+instance Arbitrary Seed where
+  arbitrary = toSeed . VU.fromList <$> vectorOf 4 (choose (0,maxBound))
