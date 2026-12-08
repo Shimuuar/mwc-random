@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase   #-}
 {-# LANGUAGE ViewPatterns #-}
 -- |
 module TST.Distr (tests) where
@@ -81,80 +82,38 @@ prop_poissonMeanAndVar (NPerBin n_per_bin) (PValue p_val) = property $ do
     sqr x = x * x
     z_num = invErfc p_val * sqrt 2 -- Quantile for standard normal
 
--- Similar test for Poisson distribution. We build histogram by moving
--- all values >λ+2σ into overflow bin.
+-- Likelihood ratio test for Poisson distribution. We build histogram
+-- by moving all values >λ+2σ into overflow bin.
 prop_Poisson_PMF :: NPerBin -> PValue -> Property
-prop_Poisson_PMF (NPerBin n_per_bin) (PValue p_val) = property $ do
-  seed <- arbitrary
+prop_Poisson_PMF n_per_bin p_val = property $ do
   lam  <- choose (0, 100.0)                     -- Poisson rate
-  let max_n      = ceiling $ lam + 2 * sqrt lam -- Maximum histogram bin
-      n_samples  = max_n * n_per_bin            -- Number of samples to generate
-      n_samples' = fromIntegral n_samples
-  pure $ ioProperty $ do
-    g    <- restore seed
-    hist <- do
-      buf <- MVU.new (max_n + 1)
-      replicateM_ n_samples $ do
-        k <- poisson lam g
-        MVU.modify buf (+(1::Int)) (min max_n k)
-      U.unsafeFreeze buf
-    let likelihood _ 0
-          = 0
-        likelihood k (fromIntegral -> n_obs)
-          = n_obs * (log (n_obs / n_samples') - p)
-          where
-            p | k == max_n = logComlCdfPoisson lam k
-              | otherwise  = logProbPoisson    lam k
-    let logL         = 2 * U.sum (U.imap likelihood hist)
-    let significance = 1 - cumulativeChi2 max_n logL
-    pure $ counterexample ("lambda = " ++ show lam)
-         $ counterexample ("p-val  = " ++ show significance)
-         $ counterexample ("chi2   = " ++ show logL)
-         $ significance > p_val
+  let max_n = ceiling $ lam + 2 * sqrt lam -- Maximum histogram bin
+  pure $ counterexample ("lambda = " ++ show lam)
+       $ chi2test n_per_bin p_val
+          (max_n + 1)
+          (fmap (min max_n) . poisson lam)
+          (\case
+              k | k == max_n -> logComlCdfPoisson lam k
+                | otherwise  -> logProbPoisson    lam k
+          )
+
 
 
 ----------------------------------------------------------------
 -- Binomial
 ----------------------------------------------------------------
 
--- Test that `binomial` really samples from binomial distribution.
---
--- If we have binomial random variate with number of trials N and
--- sample it M times. Then number of events with K successes is
--- described by multinomial distribution and we can test whether
--- experimental distribution is described using likelihood ratio test
+-- Apply likelihood ratio test to binomial generator.
 prop_binomial_PMF :: NPerBin -> PValue -> Property
-prop_binomial_PMF (NPerBin n_per_bin) (PValue p_val) = property $ do
-  seed    <- arbitrary
+prop_binomial_PMF n_per_bin p_val = property $ do
   p       <- choose (0, 1.0) -- Success probability
   n_trial <- choose (2, 100) -- Number of trials in binomial distribution
-  -- Number of binomial samples to generate
-  let n_samples  = n_trial * n_per_bin
-      n_samples' = fromIntegral n_samples
-  -- Compute number of outcomes
-  pure $ ioProperty $ do
-    g    <- restore seed
-    hist <- do
-      buf <- MVU.new (n_trial + 1)
-      replicateM_ n_samples $
-        MVU.modify buf (+(1::Int)) =<< binomial n_trial p g
-      U.unsafeFreeze buf
-    -- Here we compute twice log of likelihood ratio. Alternative
-    -- hypothesis is some distribution which fits data perfectly
-    --
-    -- Asymtotically it's ditributed as χ² with n_trial-1 degrees of
-    -- freedom
-    let likelihood _ 0
-          = 0
-        likelihood k (fromIntegral -> n_obs)
-          = n_obs * (log (n_obs / n_samples') - logProbBinomial n_trial p k)
-    let logL = 2 * U.sum (U.imap likelihood hist)
-    let significance = 1 - cumulativeChi2 (n_trial - 1) logL
-    pure $ counterexample ("p     = " ++ show p)
-         $ counterexample ("N     = " ++ show n_trial)
-         $ counterexample ("p-val = " ++ show significance)
-         $ counterexample ("chi2  = " ++ show logL)
-         $ significance > p_val
+  pure $ counterexample ("p     = " ++ show p)
+       $ counterexample ("N     = " ++ show n_trial)
+       $ chi2test n_per_bin p_val
+           (n_trial+1)
+           (binomial n_trial p)
+           (logProbBinomial n_trial p)
 
 
 
@@ -162,11 +121,46 @@ prop_binomial_PMF (NPerBin n_per_bin) (PValue p_val) = property $ do
 -- Helpers
 ----------------------------------------------------------------
 
+chi2test :: NPerBin
+         -> PValue
+         -> Int               -- N of bins
+         -> (GenIO -> IO Int) -- Generator
+         -> (Int -> Double)   -- bin probability
+         -> Property
+chi2test (NPerBin n_per_bin) (PValue p_val) n_bin gen logPMF = property $ do
+  seed <- arbitrary
+  pure $ ioProperty $ do
+    g    <- restore seed
+    hist <- do
+      buf <- MVU.new n_bin
+      replicateM_ n_samples $
+        MVU.modify buf (+(1::Int)) =<< gen g
+      U.unsafeFreeze buf
+    -- Here we compute twice log of likelihood ratio. Alternative
+    -- hypothesis is some distribution which fits data perfectly
+    --
+    -- Asymtotically it's ditributed as χ² with N[bin]-1 degrees of
+    -- freedom
+    let likelihood _ 0
+          = 0
+        likelihood k (fromIntegral -> n_obs)
+          = n_obs * (log (n_obs / n_samples') - logPMF k)
+    let logL = 2 * U.sum (U.imap likelihood hist)
+    let significance = 1 - cumulativeChi2 (n_bin - 1) logL
+    pure $ counterexample "----"
+         $ counterexample ("N[bin] = " ++ show n_bin)
+         $ counterexample ("p-val  = " ++ show significance)
+         $ counterexample ("chi2   = " ++ show logL)
+         $ significance > p_val
+  where
+    n_samples  = n_bin * n_per_bin
+    n_samples' = fromIntegral n_samples
+
+
 strictlyNonnegative :: Double -> Bool
 strictlyNonnegative x
   | isNegativeZero x = False
   | otherwise        = x >= 0
-
 
 -- Logarithm of probability for binomial distribution
 logProbBinomial :: Int -> Double -> Int -> Double
