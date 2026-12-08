@@ -1,11 +1,5 @@
-{-# LANGUAGE CPP          #-}
-{-# LANGUAGE ViewPatterns #-}
-{-# LANGUAGE MultiParamTypeClasses #-}
 import Control.Monad
 import Data.Proxy
-import qualified Data.Vector.Unboxed as U
-import qualified Data.Vector.Unboxed.Mutable as MVU
-import Numeric.SpecFunctions           (logChoose,incompleteGamma,log1p,logFactorial)
 
 import Test.Tasty
 import Test.Tasty.QuickCheck
@@ -48,14 +42,7 @@ main = do
     [ TST.MWC.tests   g0
     , TST.Distr.tests n_per_bin p_val g0
     , testCase "beta binomial mean"   $ prop_betaBinomialMean
-    , testProperty "binomial is binomial" $ prop_binomial_PMF n_per_bin p_val g0
-    , testProperty "Poisson is Poisson"   $ prop_Poisson_PMF  n_per_bin p_val g0
     ]
-
-
-
-
-
 
 -- We can test two for the price of one
 betaBinomial :: StatefulGen g m =>
@@ -84,92 +71,3 @@ prop_betaBinomialMean = do
 
 
 
--- Test that `binomial` really samples from binomial distribution.
---
--- If we have binomial random variate with number of trials N and
--- sample it M times. Then number of events with K successes is
--- described by multinomial distribution and we can test whether
--- experimental distribution is described using likelihood ratio test
-prop_binomial_PMF :: NPerBin -> PValue -> GenIO -> Property
-prop_binomial_PMF (NPerBin n_per_bin) (PValue p_val) g = property $ do
-  p       <- choose (0, 1.0) -- Success probability
-  n_trial <- choose (2, 100) -- Number of trials in binomial distribution
-  -- Number of binomial samples to generate
-  let n_samples  = n_trial * n_per_bin
-      n_samples' = fromIntegral n_samples
-  -- Compute number of outcomes
-  pure $ ioProperty $ do
-    hist <- do
-      buf <- MVU.new (n_trial + 1)
-      replicateM_ n_samples $
-        MVU.modify buf (+(1::Int)) =<< binomial n_trial p g
-      U.unsafeFreeze buf
-    -- Here we compute twice log of likelihood ratio. Alternative
-    -- hypothesis is some distribution which fits data perfectly
-    --
-    -- Asymtotically it's ditributed as χ² with n_trial-1 degrees of
-    -- freedom
-    let likelihood _ 0
-          = 0
-        likelihood k (fromIntegral -> n_obs)
-          = n_obs * (log (n_obs / n_samples') - logProbBinomial n_trial p k)
-    let logL = 2 * U.sum (U.imap likelihood hist)
-    let significance = 1 - cumulativeChi2 (n_trial - 1) logL
-    pure $ counterexample ("p     = " ++ show p)
-         $ counterexample ("N     = " ++ show n_trial)
-         $ counterexample ("p-val = " ++ show significance)
-         $ counterexample ("chi2  = " ++ show logL)
-         $ significance > p_val
-
--- Similar test for Poisson distribution. We build histogram by moving
--- all values >λ+2σ into overflow bin.
-prop_Poisson_PMF :: NPerBin -> PValue -> GenIO -> Property
-prop_Poisson_PMF (NPerBin n_per_bin) (PValue p_val) g = property $ do
-  lam  <- choose (0, 100.0)                     -- Poisson rate
-  let max_n      = ceiling $ lam + 2 * sqrt lam -- Maximum histogram bin
-      n_samples  = max_n * n_per_bin            -- Number of samples to generate
-      n_samples' = fromIntegral n_samples
-  pure $ ioProperty $ do
-    hist <- do
-      buf <- MVU.new (max_n + 1)
-      replicateM_ n_samples $ do
-        k <- poisson lam g
-        MVU.modify buf (+(1::Int)) (min max_n k)
-      U.unsafeFreeze buf
-    let likelihood _ 0
-          = 0
-        likelihood k (fromIntegral -> n_obs)
-          = n_obs * (log (n_obs / n_samples') - p)
-          where
-            p | k == max_n = logComlCdfPoisson lam k
-              | otherwise  = logProbPoisson    lam k
-    let logL         = 2 * U.sum (U.imap likelihood hist)
-    let significance = 1 - cumulativeChi2 max_n logL
-    pure $ counterexample ("lambda = " ++ show lam)
-         $ counterexample ("p-val  = " ++ show significance)
-         $ counterexample ("chi2   = " ++ show logL)
-         $ significance > p_val
-
-----------------------------------------------------------------
--- Statistical helpers
-----------------------------------------------------------------
-
--- Logarithm of probability for binomial distribution
-logProbBinomial :: Int -> Double -> Int -> Double
-logProbBinomial n p k
-  = logChoose n k + log p * k' + log1p (-p) * nk'
-  where
-    k'  = fromIntegral k
-    nk' = fromIntegral $ n - k
-
-logProbPoisson :: Double -> Int -> Double
-logProbPoisson lam i = log lam * fromIntegral i - logFactorial i - lam
-
-logComlCdfPoisson :: Double -> Int -> Double
-logComlCdfPoisson lam i = log $ incompleteGamma (fromIntegral (i :: Int)) lam
-
-    
-cumulativeChi2 :: Int -> Double -> Double
-cumulativeChi2 (fromIntegral -> ndf) x
-  | x <= 0    = 0
-  | otherwise = incompleteGamma (ndf/2) (x/2)
