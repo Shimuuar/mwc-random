@@ -33,6 +33,7 @@ tests g0 = testGroup "Distributions"
     ]
   , testGroup "binomial"
     [ testProperty "PMF"           $ prop_binomial_PMF
+    , testProperty "beta-binomial" $ prop_betaBinomialMean
     ]
   , testGroup "Weibull"
     [ testProperty "PDF" $ prop_Weibull
@@ -126,6 +127,36 @@ prop_binomial_PMF = property $ do
            (n_trial+1)
            (binomial n_trial p)
            (logProbBinomial n_trial p)
+
+prop_betaBinomialMean :: CtxStatTest => Property
+prop_betaBinomialMean = property $ do
+  α    <- choose (0.1, 600)
+  β     <- choose (0.1, 400)
+  n_trials <- choose (4, 100)
+  seed  <- arbitrary
+  pure $ ioProperty $ do
+    g  <- restore seed
+    ns <- replicateM n_samples $ betaBinomial α β n_trials g
+    let mu_sample = fromIntegral (sum ns) / fromIntegral n_samples
+        n         = fromIntegral n_trials
+        mu_theory = n * α / (α + β)
+        std       = sqrt ( (n*α*β)*(α + β + n) / (α + β + 1)) / (α + β)
+    pure $ counterexample ("alpha     = " ++ show α)
+         $ counterexample ("beta      = " ++ show β)
+         $ counterexample ("N[trials] = " ++ show n_trials)
+         $ abs (mu_theory - mu_sample) / std < z_num
+  where
+    z_num     = invErfc p_val * sqrt 2 -- Quantile for standard normal
+    n_samples = n_per_bin * 100
+    NPerBin n_per_bin = ?n_per_bin
+    PValue  p_val     = ?p_val
+
+-- We can test two for the price of one
+betaBinomial :: StatefulGen g m =>
+                Double -> Double -> Int -> g -> m Int
+betaBinomial a b n g = do
+  p <- beta a b g
+  binomial n p g
 
 
 ----------------------------------------------------------------
