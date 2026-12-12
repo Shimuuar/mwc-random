@@ -40,6 +40,7 @@ instance IsOption NPerBin where
 
 -- | P-value for statistical test.
 newtype PValue = PValue Double
+  deriving (Show,Eq,Ord)
 
 instance IsOption PValue where
   defaultValue = PValue 1e-9

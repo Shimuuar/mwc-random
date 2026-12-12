@@ -4,12 +4,13 @@
 module TST.Distr (tests) where
 
 import Control.Monad
+import Data.List (sort)
 import qualified Data.Vector.Unboxed as U
 import qualified Data.Vector.Unboxed.Mutable as MVU
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck
-import Numeric.SpecFunctions (invErfc,incompleteGamma,logFactorial,logChoose,log1p)
+import Numeric.SpecFunctions (invErfc,incompleteGamma,incompleteBeta,logFactorial,logChoose,log1p,expm1)
 
 import TST.Utils
 import System.Random.MWC
@@ -30,6 +31,12 @@ tests n_per_bin p_value g0 = testGroup "Distributions"
     ]
   , testGroup "binomial"
     [ testProperty "PMF" $ prop_binomial_PMF n_per_bin p_value
+    ]
+  , testGroup "Weibull"
+    [ testProperty "PDF" $ prop_Weibull n_per_bin p_value
+    ]
+  , testGroup "StudentT"
+    [ testProperty "PDF" $ prop_Student n_per_bin p_value
     ]
   ]
 
@@ -116,6 +123,35 @@ prop_binomial_PMF n_per_bin p_val = property $ do
            (logProbBinomial n_trial p)
 
 
+----------------------------------------------------------------
+-- Weibull
+----------------------------------------------------------------
+
+prop_Weibull :: NPerBin -> PValue -> Property
+prop_Weibull n_per_bin p_val = property $ do
+  lam <- choose (0.1, 100)
+  k   <- choose (0.1, 10)
+  pure $ counterexample ("k      = " ++ show k)
+       $ counterexample ("lambda = " ++ show lam)
+       $ andersonDarling n_per_bin p_val
+           (weibull k lam)
+           (\x -> log $ -expm1(-(x/lam)**k))
+           (\x -> -(x/lam)**k )
+
+
+----------------------------------------------------------------
+-- Student T
+----------------------------------------------------------------
+
+prop_Student :: NPerBin -> PValue -> Property
+prop_Student n_per_bin p_val = property $ do
+  df <- choose (0.1, 100)
+  pure $ counterexample ("ndf = " ++ show df)
+       $ andersonDarling n_per_bin p_val
+           (tStudent df)
+           (log . cumulativeStudentT      df)
+           (log . complCumulativeStudentT df)
+
 
 ----------------------------------------------------------------
 -- Helpers
@@ -156,6 +192,40 @@ chi2test (NPerBin n_per_bin) (PValue p_val) n_bin gen logPMF = property $ do
     n_samples  = n_bin * n_per_bin
     n_samples' = fromIntegral n_samples
 
+-- Anderson-Darling test. Since we know what distribution we're
+-- sampling from we're dealing with completely specified hypothesis
+-- and test statistic is distribution independent.
+andersonDarling
+  :: NPerBin
+  -> PValue
+  -> (GenIO -> IO Double) -- Generator
+  -> (Double -> Double)   -- log CDF
+  -> (Double -> Double)   -- log SF  (Survival Function)
+  -> Property
+andersonDarling (NPerBin n_per_bin) p_val gen logCDF logSF = property $ do
+  seed <- arbitrary
+  pure $ ioProperty $ do
+    g  <- restore seed
+    xs <- sort <$> replicateM n_samples (gen g)
+    let a2 = -n - sum [ (2*i-1)/n * (logCDF x + logSF y)
+                      | (i,x,y) <- zip3 [1..] xs (reverse xs)
+                      ]
+
+    let significance = andersonDarlingPValue a2
+    pure $ counterexample ("A2    = " ++ show a2)
+         $ counterexample ("p-val = " ++ show significance)
+         $ significance > p_val
+  where
+    n_samples = 50 * n_per_bin         -- somewhat arbitrary choice
+    n         = fromIntegral n_samples
+    --
+
+-- Compute critical value using approximation proposed by
+-- SinclairSpurr1988. It gives good precision for small p, less than
+-- 0.01 or so and easy to compute. We're working with much smaller p.
+andersonDarlingPValue :: Double -> PValue
+andersonDarlingPValue x
+  = PValue $ sqrt (3 / pi) * exp( -x) / sqrt x
 
 strictlyNonnegative :: Double -> Bool
 strictlyNonnegative x
@@ -176,8 +246,40 @@ logProbPoisson lam i = log lam * fromIntegral i - logFactorial i - lam
 logComlCdfPoisson :: Double -> Int -> Double
 logComlCdfPoisson lam i = log $ incompleteGamma (fromIntegral (i :: Int)) lam
 
-    
+
 cumulativeChi2 :: Int -> Double -> Double
 cumulativeChi2 (fromIntegral -> ndf) x
   | x <= 0    = 0
   | otherwise = incompleteGamma (ndf/2) (x/2)
+
+
+cumulativeStudentT :: Double -> Double -> Double
+cumulativeStudentT ndf x
+  | x > 0     = 1 - 0.5 * ibeta
+  | otherwise = 0.5 * ibeta
+  where
+    ibeta = incompleteBeta (0.5 * ndf) 0.5 (ndf / (ndf + x*x))
+
+complCumulativeStudentT :: Double -> Double -> Double
+complCumulativeStudentT ndf x
+  | x > 0     = 0.5 * ibeta
+  | otherwise = 1 - 0.5 * ibeta
+  where
+    ibeta = incompleteBeta (0.5 * ndf) 0.5 (ndf / (ndf + x*x))
+
+
+----------------------------------------------------------------
+-- References
+--
+-- * Anderson, T. W., & Darling, D. A. (1952). Asymptotic theory of
+--   certain" goodness of fit" criteria based on stochastic
+--   processes. The annals of mathematical statistics, 193-212.
+--
+-- * Anderson, T. W., & Darling, D. A. (1954). A test of goodness of
+--   fit. Journal of the American statistical association, 49(268),
+--   765-769.
+--
+-- * Sinclair, C. D., & Spurr, B. D. (1988). Approximations to the
+--   distribution function of the anderson—darling test
+--   statistic. Journal of the American Statistical Association,
+--   83(404), 1190-1191.
