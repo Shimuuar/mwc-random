@@ -1,6 +1,6 @@
+{-# LANGUAGE ImplicitParams #-}
 import Control.Monad
 import Data.Proxy
-
 import Test.Tasty
 import Test.Tasty.QuickCheck
 import Test.Tasty.Runners
@@ -34,14 +34,14 @@ main = do
                     ]
       ingredients = includingOptions tasty_opts : defaultIngredients
   opts <- parseOptions ingredients (testCase "Fake" (pure ()))
-  let n_per_bin = lookupOption opts :: NPerBin
-      p_val     = lookupOption opts
+  let ?n_per_bin = lookupOption opts :: NPerBin
+      ?p_val     = lookupOption opts
   --
   g0 <- createSystemRandom
   defaultMainWithIngredients ingredients $ testGroup "mwc"
     [ TST.MWC.tests   g0
-    , TST.Distr.tests n_per_bin p_val g0
     , testCase "beta binomial mean"   $ prop_betaBinomialMean
+    , TST.Distr.tests g0
     ]
 
 -- We can test two for the price of one

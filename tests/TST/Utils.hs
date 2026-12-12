@@ -1,4 +1,6 @@
 {-# LANGUAGE CPP                   #-}
+{-# LANGUAGE ConstraintKinds       #-}
+{-# LANGUAGE ImplicitParams        #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 -- |
@@ -51,3 +53,9 @@ instance IsOption PValue where
 
 instance Arbitrary Seed where
   arbitrary = toSeed . VU.fromList <$> vectorOf 4 (choose (0,maxBound))
+
+
+
+type CtxStatTest = ( ?n_per_bin :: NPerBin
+                   , ?p_val     :: PValue
+                   )

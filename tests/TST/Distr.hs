@@ -1,5 +1,6 @@
-{-# LANGUAGE LambdaCase   #-}
-{-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE ImplicitParams #-}
+{-# LANGUAGE LambdaCase     #-}
+{-# LANGUAGE ViewPatterns   #-}
 -- |
 module TST.Distr (tests) where
 
@@ -13,12 +14,13 @@ import Test.Tasty.QuickCheck
 import Numeric.SpecFunctions (invErfc,incompleteGamma,incompleteBeta,logFactorial,logChoose,log1p,expm1)
 
 import TST.Utils
+import System.Random.Stateful
 import System.Random.MWC
 import System.Random.MWC.Distributions
 
 
-tests :: NPerBin -> PValue -> GenIO -> TestTree
-tests n_per_bin p_value g0 = testGroup "Distributions"
+tests :: (CtxStatTest) => GenIO -> TestTree
+tests g0 = testGroup "Distributions"
   [ testGroup "exponential"
     [ testCase "endpoints" exponentialEndpoint
     ]
@@ -26,17 +28,17 @@ tests n_per_bin p_value g0 = testGroup "Distributions"
     [ testCase "lambda=0" $ do
         n <- poisson 0 g0
         0 @=? n
-    , testProperty "mean and variance" $ prop_poissonMeanAndVar n_per_bin p_value
-    , testProperty "PMF" $ prop_Poisson_PMF n_per_bin p_value
+    , testProperty "mean and variance" $ prop_poissonMeanAndVar
+    , testProperty "PMF" $ prop_Poisson_PMF
     ]
   , testGroup "binomial"
-    [ testProperty "PMF" $ prop_binomial_PMF n_per_bin p_value
+    [ testProperty "PMF"           $ prop_binomial_PMF
     ]
   , testGroup "Weibull"
-    [ testProperty "PDF" $ prop_Weibull n_per_bin p_value
+    [ testProperty "PDF" $ prop_Weibull
     ]
   , testGroup "StudentT"
-    [ testProperty "PDF" $ prop_Student n_per_bin p_value
+    [ testProperty "PDF" $ prop_Student
     ]
   ]
 
@@ -57,8 +59,8 @@ exponentialEndpoint = do
 -- Poisson
 ----------------------------------------------------------------
 
-prop_poissonMeanAndVar :: NPerBin -> PValue -> Property
-prop_poissonMeanAndVar (NPerBin n_per_bin) (PValue p_val) = property $ do
+prop_poissonMeanAndVar :: CtxStatTest => Property
+prop_poissonMeanAndVar = property $ do
   seed <- arbitrary
   λ    <- choose (0.25, 1000)
   pure $ ioProperty $ do
@@ -88,15 +90,18 @@ prop_poissonMeanAndVar (NPerBin n_per_bin) (PValue p_val) = property $ do
     n_samples = 100 * n_per_bin
     sqr x = x * x
     z_num = invErfc p_val * sqrt 2 -- Quantile for standard normal
+    --
+    NPerBin n_per_bin = ?n_per_bin
+    PValue  p_val     = ?p_val
 
 -- Likelihood ratio test for Poisson distribution. We build histogram
 -- by moving all values >λ+2σ into overflow bin.
-prop_Poisson_PMF :: NPerBin -> PValue -> Property
-prop_Poisson_PMF n_per_bin p_val = property $ do
+prop_Poisson_PMF :: CtxStatTest =>  Property
+prop_Poisson_PMF = property $ do
   lam  <- choose (0, 100.0)                     -- Poisson rate
   let max_n = ceiling $ lam + 2 * sqrt lam -- Maximum histogram bin
   pure $ counterexample ("lambda = " ++ show lam)
-       $ chi2test n_per_bin p_val
+       $ chi2test
           (max_n + 1)
           (fmap (min max_n) . poisson lam)
           (\case
@@ -111,13 +116,13 @@ prop_Poisson_PMF n_per_bin p_val = property $ do
 ----------------------------------------------------------------
 
 -- Apply likelihood ratio test to binomial generator.
-prop_binomial_PMF :: NPerBin -> PValue -> Property
-prop_binomial_PMF n_per_bin p_val = property $ do
+prop_binomial_PMF :: CtxStatTest => Property
+prop_binomial_PMF = property $ do
   p       <- choose (0, 1.0) -- Success probability
   n_trial <- choose (2, 100) -- Number of trials in binomial distribution
   pure $ counterexample ("p     = " ++ show p)
        $ counterexample ("N     = " ++ show n_trial)
-       $ chi2test n_per_bin p_val
+       $ chi2test
            (n_trial+1)
            (binomial n_trial p)
            (logProbBinomial n_trial p)
@@ -127,13 +132,13 @@ prop_binomial_PMF n_per_bin p_val = property $ do
 -- Weibull
 ----------------------------------------------------------------
 
-prop_Weibull :: NPerBin -> PValue -> Property
-prop_Weibull n_per_bin p_val = property $ do
+prop_Weibull :: CtxStatTest => Property
+prop_Weibull = property $ do
   lam <- choose (0.1, 100)
   k   <- choose (0.1, 10)
   pure $ counterexample ("k      = " ++ show k)
        $ counterexample ("lambda = " ++ show lam)
-       $ andersonDarling n_per_bin p_val
+       $ andersonDarling
            (weibull k lam)
            (\x -> log $ -expm1(-(x/lam)**k))
            (\x -> -(x/lam)**k )
@@ -143,11 +148,11 @@ prop_Weibull n_per_bin p_val = property $ do
 -- Student T
 ----------------------------------------------------------------
 
-prop_Student :: NPerBin -> PValue -> Property
-prop_Student n_per_bin p_val = property $ do
+prop_Student :: CtxStatTest => Property
+prop_Student = property $ do
   df <- choose (0.1, 100)
   pure $ counterexample ("ndf = " ++ show df)
-       $ andersonDarling n_per_bin p_val
+       $ andersonDarling
            (tStudent df)
            (log . cumulativeStudentT      df)
            (log . complCumulativeStudentT df)
@@ -157,13 +162,12 @@ prop_Student n_per_bin p_val = property $ do
 -- Helpers
 ----------------------------------------------------------------
 
-chi2test :: NPerBin
-         -> PValue
-         -> Int               -- N of bins
+chi2test :: (CtxStatTest) 
+         => Int               -- N of bins
          -> (GenIO -> IO Int) -- Generator
          -> (Int -> Double)   -- bin probability
          -> Property
-chi2test (NPerBin n_per_bin) (PValue p_val) n_bin gen logPMF = property $ do
+chi2test n_bin gen logPMF = property $ do
   seed <- arbitrary
   pure $ ioProperty $ do
     g    <- restore seed
@@ -191,18 +195,20 @@ chi2test (NPerBin n_per_bin) (PValue p_val) n_bin gen logPMF = property $ do
   where
     n_samples  = n_bin * n_per_bin
     n_samples' = fromIntegral n_samples
+    NPerBin n_per_bin = ?n_per_bin
+    PValue  p_val     = ?p_val
+
 
 -- Anderson-Darling test. Since we know what distribution we're
 -- sampling from we're dealing with completely specified hypothesis
 -- and test statistic is distribution independent.
 andersonDarling
-  :: NPerBin
-  -> PValue
-  -> (GenIO -> IO Double) -- Generator
+  :: CtxStatTest
+  => (GenIO -> IO Double) -- Generator
   -> (Double -> Double)   -- log CDF
   -> (Double -> Double)   -- log SF  (Survival Function)
   -> Property
-andersonDarling (NPerBin n_per_bin) p_val gen logCDF logSF = property $ do
+andersonDarling gen logCDF logSF = property $ do
   seed <- arbitrary
   pure $ ioProperty $ do
     g  <- restore seed
@@ -214,11 +220,13 @@ andersonDarling (NPerBin n_per_bin) p_val gen logCDF logSF = property $ do
     let significance = andersonDarlingPValue a2
     pure $ counterexample ("A2    = " ++ show a2)
          $ counterexample ("p-val = " ++ show significance)
-         $ significance > p_val
+         $ significance > ?p_val
   where
     n_samples = 50 * n_per_bin         -- somewhat arbitrary choice
     n         = fromIntegral n_samples
     --
+    NPerBin n_per_bin = ?n_per_bin
+
 
 -- Compute critical value using approximation proposed by
 -- SinclairSpurr1988. It gives good precision for small p, less than
