@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE BangPatterns, GADTs, FlexibleContexts, ScopedTypeVariables #-}
 -- |
@@ -229,6 +230,9 @@ chiSquare n gen
 -- | Random variate generator for the geometric distribution,
 -- computing the number of failures before success. Distribution's
 -- support is [0..].
+--
+-- For very small p (less than 1e-19) generated start to get too large
+-- to be represented by 64-bit @Int@. They're clamped to @maxBound@.
 geometric0 :: StatefulGen g m
            => Double            -- ^ /p/ success probability lies in (0,1]
            -> g                 -- ^ Generator
@@ -237,19 +241,28 @@ geometric0 :: StatefulGen g m
 geometric0 p gen
   | p == 1          = return 0
   | p >  0 && p < 1 = do q <- uniformDoublePositive01M gen
-                         return $! floor $ log q / log1p (-p)
+                         return $! safeFloor $ log q / log1p (-p)
   | otherwise       = pkgError "geometric0" "probability out of (0,1] range"
+  where
+    -- This variant saturates on maxBound
+    maxX = fromIntegral (maxBound :: Int) :: Double
+    safeFloor x | x >= maxX = maxBound
+                | otherwise = floor x
 
 -- | Random variate generator for geometric distribution for number of
 -- trials. Distribution's support is [1..] (i.e. just 'geometric0'
 -- shifted by 1).
+--
+-- For very small p (less than 1e-19) generated start to get too large
+-- to be represented by 64-bit @Int@. They're clamped to @maxBound@.
 geometric1 :: StatefulGen g m
            => Double            -- ^ /p/ success probability lies in (0,1]
            -> g                 -- ^ Generator
            -> m Int
 {-# INLINE geometric1 #-}
-geometric1 p gen = do n <- geometric0 p gen
-                      return $! n + 1
+geometric1 p gen = geometric0 p gen >>= \case
+  n | n == maxBound -> pure n
+    | otherwise     -> pure $! n + 1
 
 -- | Random variate generator for Beta distribution
 beta :: StatefulGen g m
