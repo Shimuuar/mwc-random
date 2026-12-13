@@ -392,6 +392,9 @@ propertyAtEndpoints gen prop = do
      assertBool ("n=0") (prop x)
   do x <- gen (ConstGen maxBound)
      assertBool ("n=maxBound") (prop x)
+  -- Two tailed inversion uses 2**63 as p=0
+  do x <- gen (ConstGen (2^(63::Int)))
+     assertBool ("n=2^63") (prop x)
 
 
 
