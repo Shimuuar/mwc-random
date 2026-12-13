@@ -237,9 +237,7 @@ geometric0 :: StatefulGen g m
 geometric0 p gen
   | p == 1          = return 0
   | p >  0 && p < 1 = do q <- uniformDoublePositive01M gen
-                         -- FIXME: We want to use log1p here but it will
-                         --        introduce dependency on math-functions.
-                         return $! floor $ log q / log (1 - p)
+                         return $! floor $ log q / log1p (-p)
   | otherwise       = pkgError "geometric0" "probability out of [0,1] range"
 
 -- | Random variate generator for geometric distribution for number of
