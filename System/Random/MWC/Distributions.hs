@@ -137,9 +137,13 @@ exponential :: StatefulGen g m
             -> g                 -- ^ Generator
             -> m Double
 {-# INLINE exponential #-}
-exponential b = twoTailedInversion
-  (\p -> -(log1p (-p) / b))       -- CDF
-  (\p -> -(log (p + p_2_65) / b)) -- SF
+exponential b
+  | not (b > 0) || isInfinite b
+    = pkgError "exponential" $ "invalid rate: " ++ show b
+  | otherwise
+    = twoTailedInversion
+    (\p -> -(log1p (-p) / b))       -- CDF
+    (\p -> -(log (p + p_2_65) / b)) -- SF
 
 -- | Generate truncated exponentially distributed random variate with
 -- given rate parameter: its density on the range is proportional to
@@ -157,18 +161,25 @@ truncatedExp :: StatefulGen g m
 --       / 1 - exp(-k(b-a))
 -- > SF  = exp(k(b-x)) - 1
 --       / exp(k(b-a)) - 1
-truncatedExp k (a,b) = twoTailedInversion invCDF invSF where
-  invCDF p = a - log1p(p * expm1(-l)) / k
-  -- For SF inversion we must take care that intermediate expression
-  -- doesn't overflow. `l` can be large!
-  invSF  p
-    -- No overflow. exp(700)≈1e304
-    | l < 700   = b - log1p(p * expm1(l)) / k
-    -- In case of overflow upper bound is so far away we cannot reach
-    -- it. We can simply sample from upper tail of exponential
-    | otherwise = a - (log (p + p_2_65) / k)
-  --
-  l = k * (b - a)
+truncatedExp k (a,b)
+  | not (k > 0) || isInfinite k
+    = pkgError "truncatedExp" $ "rate must be positive, got" ++ show k
+  | not (b > a) || isInfinite a
+    = pkgError "truncatedExp" $ "bad range, got" ++ show (a,b)
+  | otherwise
+    = twoTailedInversion invCDF invSF
+  where
+    invCDF p = a - log1p(p * expm1(-l)) / k
+    -- For SF inversion we must take care that intermediate expression
+    -- doesn't overflow. `l` can be large!
+    invSF  p
+      -- No overflow. exp(700)≈1e304
+      | l < 700   = b - log1p(p * expm1(l)) / k
+      -- In case of overflow upper bound is so far away we cannot reach
+      -- it. We can simply sample from upper tail of exponential
+      | otherwise = a - (log (p + p_2_65) / k)
+    --
+    l = k * (b - a)
 
 
 -- | Random variate generator for gamma distribution.
