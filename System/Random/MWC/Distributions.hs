@@ -241,7 +241,7 @@ geometric0 p gen
   | p == 1          = return 0
   | p >  0 && p < 1 = do q <- uniformDoublePositive01M gen
                          return $! floor $ log q / log1p (-p)
-  | otherwise       = pkgError "geometric0" "probability out of [0,1] range"
+  | otherwise       = pkgError "geometric0" "probability out of (0,1] range"
 
 -- | Random variate generator for geometric distribution for number of
 -- trials. Distribution's support is [1..] (i.e. just 'geometric0'
