@@ -27,6 +27,10 @@ tests g0 = testGroup "Distributions"
     [ testProperty "PDF" prop_Exponential
     , testCase "endpoints" exponentialEndpoint
     ]
+  , testGroup "truncated exponential"
+    [ testProperty "PDF"       prop_TruncatedExponential
+    , testProperty "endpoints" truncatedExponentialEndpoint
+    ]
   , testGroup "poisson"
     [ testCase "lambda=0" $ do
         n <- poisson 0 g0
@@ -63,6 +67,42 @@ prop_Exponential = property $ do
            (exponential k)
            (\x -> log $ negate $ expm1 (-k * x))
            (\x -> -k * x)
+
+
+----------------------------------------------------------------
+-- Truncated exponential
+----------------------------------------------------------------
+
+truncatedExponentialEndpoint :: Property
+truncatedExponentialEndpoint = property $ do
+  a <- choose (-100,   100)
+  b <- choose (a+1e-4, 101)
+  k <- choose (0.01,   100)
+  pure $ counterexample ("a = " ++ show a)
+       $ counterexample ("b = " ++ show b)
+       $ counterexample ("k = " ++ show k)
+       $ ioProperty
+       $ propertyAtEndpoints
+           (truncatedExp k (a,b))
+           (\x -> x >= a && x <= b)
+
+prop_TruncatedExponential :: CtxStatTest => Property
+prop_TruncatedExponential = property $ do
+  a <- choose (-100,   100)
+  b <- choose (a+1e-4, 101)
+  k <- choose (0.01,   100)
+  pure $ counterexample ("a = " ++ show a)
+       $ counterexample ("b = " ++ show b)
+       $ counterexample ("k = " ++ show k)
+       $ andersonDarling
+           (truncatedExp k (a,b))
+           (\x -> log1p(-exp(k * (a-x)))
+                - log1p(-exp(k * (a-b)))
+           )
+           (\x -> (k * (a - x))
+                + log1p(-exp(k * (x - b)))
+                - log1p(-exp(k * (a - b)))
+           )
 
 
 ----------------------------------------------------------------
@@ -118,7 +158,6 @@ prop_Poisson_PMF = property $ do
               k | k == max_n -> logComlCdfPoisson lam k
                 | otherwise  -> logProbPoisson    lam k
           )
-
 
 
 ----------------------------------------------------------------
@@ -280,17 +319,18 @@ andersonDarlingPValue x
 -- values produced by generator. Suitable for generators using
 -- inversion method.
 propertyAtEndpoints
-  :: (forall g. StatefulGen g IO => g -> IO a) -- Generator
+  :: Show a
+  => (forall g. StatefulGen g IO => g -> IO a) -- Generator
   -> (a -> Bool)                               -- Property
   -> IO ()
 propertyAtEndpoints gen prop = do
   do x <- gen (ConstGen 0)
-     assertBool ("n=0") (prop x)
+     assertBool ("n=0; x="++show x) (prop x)
   do x <- gen (ConstGen maxBound)
-     assertBool ("n=maxBound") (prop x)
+     assertBool ("n=maxBound; x="++show x) (prop x)
   -- Two tailed inversion uses 2**63 as p=0
   do x <- gen (ConstGen (2^(63::Int)))
-     assertBool ("n=2^63") (prop x)
+     assertBool ("n=2^63; x="++show x) (prop x)
 
 
 

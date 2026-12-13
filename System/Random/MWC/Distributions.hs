@@ -52,9 +52,7 @@ import System.Random.Stateful (StatefulGen(..),Uniform(..),UniformRange(..),unif
 import qualified Data.Vector.Unboxed         as I
 import qualified Data.Vector.Generic         as G
 import qualified Data.Vector.Generic.Mutable as M
-import Numeric.SpecFunctions (logFactorial,log1p)
-
-import System.Random.MWC (create)
+import Numeric.SpecFunctions (logFactorial,log1p,expm1)
 
 -- Unboxed 2-tuple
 data T = T {-# UNPACK #-} !Double {-# UNPACK #-} !Double
@@ -153,12 +151,25 @@ truncatedExp :: StatefulGen g m
              -> g                 -- ^ Generator.
              -> m Double
 {-# INLINE truncatedExp #-}
-truncatedExp rate (a,b) gen = do
-  -- We shift a to 0 and then generate distribution truncated to [0,b-a]
-  -- It's easier
-  let delta = b - a
-  p <- uniformDoublePositive01M gen
-  return $! a - log ( (1 - p) + p*exp(-rate*delta)) / rate
+-- NOTE:
+--
+-- > CDF = 1 - exp(-k(x-a))
+--       / 1 - exp(-k(b-a))
+-- > SF  = exp(k(b-x)) - 1
+--       / exp(k(b-a)) - 1
+truncatedExp k (a,b) = twoTailedInversion invCDF invSF where
+  invCDF p = a - log1p(p * expm1(-l)) / k
+  -- For SF inversion we must take care that intermediate expression
+  -- doesn't overflow. `l` can be large!
+  invSF  p
+    -- No overflow. exp(700)≈1e304
+    | l < 700   = b - log1p(p * expm1(l)) / k
+    -- In case of overflow upper bound is so far away we cannot reach
+    -- it. We can simply sample from upper tail of exponential
+    | otherwise = a - (log (p + p_2_65) / k)
+  --
+  l = k * (b - a)
+
 
 -- | Random variate generator for gamma distribution.
 gamma :: (StatefulGen g m)
