@@ -595,9 +595,8 @@ poissonAtkinson lambda gen = loop where
        | otherwise  -> do
          bigV <- uniformDouble01M gen
          let n = floor (x + 0.5) :: Int
-             y = alpha - bbeta * x
              logFacN = logFactorial n
-             lhs = y + log (bigV / (1.0 + exp y)**2)
+             lhs = t + log (bigV / (1.0 + exp t)**2)
              rhs = bigK + fromIntegral n * logLambda - logFacN
          if lhs <= rhs
            then return n
