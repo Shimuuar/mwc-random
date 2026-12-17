@@ -569,37 +569,43 @@ poissonInterArrival lambda gen = do
         if p' <= bigL then return $! k else loop (k+1) p'
       bigL = exp (negate lambda)
 
--- Attributed to Atkinson, via Casella. Uses a rejection
--- method that uses logistic distribution as the envelope
--- distribution.
+-- Rejection sampling by Atkinson, algorithm PA in original paper
+--
+-- This method uses rejection sampling with logistic distribution as
+-- the envelope distribution.
 poissonAtkinson :: forall g m . StatefulGen g m
   => Double    -- ^ Rate parameter, also known as lambda
   -> g         -- ^ Generator
   -> m Int
 {-# INLINE poissonAtkinson #-}
-poissonAtkinson lambda gen = loop
-  where loop :: m Int
-        loop = do
-          bigU <- uniformDouble01M gen
-          let x = (alpha - log ((1.0 - bigU) / bigU)) / bbeta
-          if x < (-0.5)
-            then loop 
-            else do
-              bigV <- uniformDouble01M gen
-              let n = floor (x + 0.5) :: Int
-                  y = alpha - bbeta * x
-                  logFacN = logFactorial n
-                  lhs = y + log (bigV / (1.0 + exp y)**2)
-                  rhs = bigK + fromIntegral n * logLambda - logFacN
-              if lhs <= rhs 
-                then return n 
-                else loop
-        bigC,alpha,bbeta,bigK,logLambda :: Double
-        bigC      = 0.767 - 3.36 / lambda
-        bbeta     = pi / sqrt (3.0 * lambda)
-        alpha     = bbeta * lambda
-        bigK      = log bigC - lambda - log bbeta
-        logLambda = log lambda
+poissonAtkinson lambda gen = loop where
+  loop :: m Int
+  loop = do
+    -- Sample from standard logistic distribution and then scale it to
+    -- envelope. Here we take care to avoid infinities
+    t <- twoTailedInversion
+      ((\p -> -log (p / (1 - p))) . (+ p_2_65))
+      ((\p ->  log (p / (1 - p))) . (+ p_2_65))
+      gen
+    let x = (alpha - t) / bbeta
+    if | x < (-0.5) -> loop
+       | otherwise  -> do
+         bigV <- uniformDouble01M gen
+         let n = floor (x + 0.5) :: Int
+             y = alpha - bbeta * x
+             logFacN = logFactorial n
+             lhs = y + log (bigV / (1.0 + exp y)**2)
+             rhs = bigK + fromIntegral n * logLambda - logFacN
+         if lhs <= rhs
+           then return n
+           else loop
+  --
+  alpha,bbeta,bigC,bigK,logLambda :: Double
+  bbeta     = pi / sqrt (3.0 * lambda) -- Inverse scale of logistic envelope
+  alpha     = bbeta * lambda           -- Mean of logistic envelope
+  bigC      = 0.767 - 3.36 / lambda
+  bigK      = log bigC - lambda - log bbeta
+  logLambda = log lambda
 
 -- | Random variate generator for the Weibull distribution.
 weibull :: StatefulGen g m
@@ -704,3 +710,7 @@ p_2_65 = 2.710505431213761e-20
 --
 -- * Pedersen, K. (2017). Reconditioning your quantile function. arXiv
 --   preprint arXiv:1704.07949.
+--
+-- * Atkinson, A. C. (1979). The computer generation of Poisson random
+--   variables. Journal of the Royal Statistical Society: Series C
+--   (Applied Statistics), 28(1), 29-35.
