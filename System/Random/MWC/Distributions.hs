@@ -241,13 +241,9 @@ geometric0 :: StatefulGen g m
 geometric0 p gen
   | p == 1          = return 0
   | p >  0 && p < 1 = do q <- uniformDoublePositive01M gen
-                         return $! safeFloor $ log q / log1p (-p)
+                         return $! saturatingFloor $ log q / log1p (-p)
   | otherwise       = pkgError "geometric0" "probability out of (0,1] range"
-  where
-    -- This variant saturates on maxBound
-    maxX = fromIntegral (maxBound :: Int) :: Double
-    safeFloor x | x >= maxX = maxBound
-                | otherwise = floor x
+
 
 -- | Random variate generator for geometric distribution for number of
 -- trials. Distribution's support is [1..] (i.e. just 'geometric0'
@@ -675,6 +671,13 @@ twoTailedInversion invCDF invSF g = do
 p_2_65 :: Double
 p_2_65 = 2.710505431213761e-20
 
+
+saturatingFloor :: Double -> Int
+saturatingFloor x
+  | x >= maxX = maxBound
+  | otherwise = floor x
+  where
+    maxX = fromIntegral (maxBound :: Int) :: Double
 
 
 -- NOTE: [Quantile function reconditioning]
