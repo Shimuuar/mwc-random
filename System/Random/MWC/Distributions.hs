@@ -545,7 +545,7 @@ poisson lambda gen
   | lambda >  10 = poissonAtkinson     lambda gen
   | lambda >= 0  = poissonInterArrival lambda gen
   | otherwise
-    = pkgError "poisson" "Lambda parameter must be greater than zero"
+    = pkgError "poisson" $ "Lambda parameter must be >=0, got " ++ show lambda
 
 maxPoissonLam :: Double
 maxPoissonLam = m - 10 * sqrt m where
@@ -572,7 +572,17 @@ poissonInterArrival lambda gen = do
 -- Rejection sampling by Atkinson, algorithm PA in original paper
 --
 -- This method uses rejection sampling with logistic distribution as
--- the envelope distribution.
+-- the envelope distribution. Note that algorithm as described in
+-- paper allow some simplifications:
+--
+-- Step1:
+--  > u1 ~ U(0,1)
+--  > t  = log(u1 / (1 - u1)      -- Standard logistic
+--  > x  = (α - t)/β
+--
+-- Then LHS in acceptance test in step 4 could be simplified:
+--  > t + log(u2/(1+exp(t))^2)
+--  > log(u2) + log(u1·(1-u1))
 poissonAtkinson :: forall g m . StatefulGen g m
   => Double    -- ^ Rate parameter, also known as lambda
   -> g         -- ^ Generator
@@ -581,19 +591,24 @@ poissonAtkinson :: forall g m . StatefulGen g m
 poissonAtkinson lambda gen = loop where
   loop :: m Int
   loop = do
-    -- Sample from standard logistic distribution and then scale it to
-    -- envelope. Here we take care to avoid infinities
-    t <- twoTailedInversion
-      ((\p -> -log (p / (1 - p))) . (+ p_2_65))
-      ((\p ->  log (p / (1 - p))) . (+ p_2_65))
-      gen
+    -- Sample from logistic envelope
+    --
+    -- We sample `u1` in range (0,0.5] and use bit 63 as sign of `t`.
+    -- `u1` is also used for computation of `u1(1-u1)`, this
+    -- expression is symmetric around 0.5 so we can use `u1` here
+    w64::Word64 <- uniformM gen
+    let u1 = fromIntegral (clearBit w64 63) / fromIntegral (maxBound::Word64) + p_2_65
+        t0 = log (u1 / (1 - u1))
+        t | testBit w64 63 = -t0
+          | otherwise      =  t0
     let x = (alpha - t) / bbeta
+    -- Acceptance test
     if | x < (-0.5) -> loop
        | otherwise  -> do
-         bigV <- uniformDouble01M gen
+         u2 <- uniformDoublePositive01M gen
          let n = floor (x + 0.5) :: Int
              logFacN = logFactorial n
-             lhs = t + log (bigV / (1.0 + exp t)**2)
+             lhs = log u2 + log u1 + log1p (-u1)
              rhs = bigK + fromIntegral n * logLambda - logFacN
          if lhs <= rhs
            then return n
@@ -702,11 +717,6 @@ p_2_65 = 2.710505431213761e-20
 --   Springer Verlag. Chapter 10: Discrete Univariate Distributions.
 --   <http://https://luc.devroye.org/chapter_ten.pdf>
 -- 
--- * Robert, C.P. & Casella, G. Monte Carlo Statistical Methods.
---   Springer Texts in Statistics. Algorithm A6: Atkinson's Method
---   for Generating Poisson Random Variables.
---   <https://mcube.lab.nycu.edu.tw/~cfung/docs/books/robert2004monte_carlo_statistical_methods.pdf>
---
 -- * Pedersen, K. (2017). Reconditioning your quantile function. arXiv
 --   preprint arXiv:1704.07949.
 --
