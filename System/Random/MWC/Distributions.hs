@@ -53,7 +53,10 @@ import System.Random.Stateful (StatefulGen(..),Uniform(..),UniformRange(..),unif
 import qualified Data.Vector.Unboxed         as I
 import qualified Data.Vector.Generic         as G
 import qualified Data.Vector.Generic.Mutable as M
-import Numeric.SpecFunctions (logFactorial,log1p,expm1)
+import Numeric.SpecFunctions           (logFactorial,log1p,expm1,stirlingError)
+import Numeric.SpecFunctions.Extra     (bd0)
+import Numeric.MathFunctions.Constants (m_ln_sqrt_2_pi)
+
 
 -- Unboxed 2-tuple
 data T = T {-# UNPACK #-} !Double {-# UNPACK #-} !Double
@@ -582,6 +585,20 @@ poissonInterArrival lambda gen = do
 -- Then LHS in acceptance test in step 4 could be simplified:
 --  > t + log(u2/(1+exp(t))^2)
 --  > log(u2) + log(u1·(1-u1))
+--
+--
+-- Another problem is catastrophic loss of precision in RHS of
+-- acceptance test:
+--  > logC - λ + log(β) + N·log(λ) - logFactorial(n)
+--
+-- For large λ we can take N≈λ and use Stirling approximation. For
+-- leading terms we get proper catastrophe:
+--  > -λ + λ·log(λ) - λ·log(λ) + λ
+--
+-- So we use Stirling approximation to manually cancel leading terms:
+--  > logPMF = -λ + n·log(λ) - logFactorial(n)
+--  >        = -λ + n·log(λ) - (n·log(n) - n + 1/2·log(n) + log(sqrt(2π)))
+--  >        = n·log(λ/n) + (n - λ) - 1/2·log(n) - log(sqrt(2π))
 poissonAtkinson :: forall g m . StatefulGen g m
   => Double    -- ^ Rate parameter, also known as lambda
   -> g         -- ^ Generator
@@ -606,10 +623,9 @@ poissonAtkinson lambda gen = loop where
        | x >= fromIntegral (maxBound::Int) -> loop
        | otherwise  -> do
          u2 <- uniformDoublePositive01M gen
-         let n = floor (x + 0.5) :: Int
-             logFacN = logFactorial n
+         let n   = floor (x + 0.5) :: Int
              lhs = log u2 + log u1 + log1p (-u1)
-             rhs = bigK + fromIntegral n * logLambda - logFacN
+             rhs = bigK + logPMF n
          if lhs <= rhs
            then return n
            else loop
@@ -618,8 +634,15 @@ poissonAtkinson lambda gen = loop where
   bbeta     = pi / sqrt (3.0 * lambda) -- Inverse scale of logistic envelope
   alpha     = bbeta * lambda           -- Mean of logistic envelope
   bigC      = 0.767 - 3.36 / lambda
-  bigK      = log bigC - lambda - log bbeta
+  bigK      = log bigC - log bbeta
   logLambda = log lambda
+  --
+  logPMF 0 = -lambda
+  logPMF n
+    | lambda <= 35 = -lambda + n' * logLambda - logFactorial n
+    | otherwise    = -bd0 n' lambda - 0.5*log n' - m_ln_sqrt_2_pi - stirlingError n'
+    where n' = fromIntegral n
+
 
 -- | Random variate generator for the Weibull distribution.
 weibull :: StatefulGen g m
