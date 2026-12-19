@@ -171,7 +171,7 @@ prop_TruncatedExponential = property $ do
 prop_poissonMeanAndVar :: CtxStatTest => Property
 prop_poissonMeanAndVar = property $ do
   seed <- arbitrary
-  λ    <- choose (0.25, 1000)
+  λ    <- choose (0.25, 1e14)
   pure $ ioProperty $ do
     gen <- restore seed
     ks  <- replicateM n_samples $ poisson λ gen
@@ -179,7 +179,7 @@ prop_poissonMeanAndVar = property $ do
     --
     -- It's Poisson distributed with λ=lambda * n_samples.
     -- Normal approximation for quantiles works acceptably here
-    let sum_k = fromIntegral $ sum ks
+    let sum_k = fromInteger $ sum $ fromIntegral <$> ks
         n     = fromIntegral n_samples
         n1    = λ*n - z_num * sqrt (λ*n)
         n2    = λ*n + z_num * sqrt (λ*n)
@@ -193,7 +193,9 @@ prop_poissonMeanAndVar = property $ do
       $ counterexample ("seed   = " ++ show seed)
       $ counterexample ("lambda = " ++ show λ)
       $ counterexample ("sum(k) = " ++ show sum_k)
+      $ counterexample ("range  = " ++ show (n1, n2, sum_k >= n1, sum_k <= n2))
       $ counterexample ("var    = " ++ show v)
+      $ counterexample ("range  = " ++ show (v1, v2, v >= v1, v <= v2))
       $ (sum_k >= n1) && (sum_k <= n2) && (v >= v1) && (v <= v2)
   where
     n_samples = 100 * n_per_bin
