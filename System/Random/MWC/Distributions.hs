@@ -602,7 +602,8 @@ poissonAtkinson lambda gen = loop where
           | otherwise      =  t0
     let x = (alpha - t) / bbeta
     -- Acceptance test
-    if | x < (-0.5) -> loop
+    if | x <  -0.5                         -> loop
+       | x >= fromIntegral (maxBound::Int) -> loop
        | otherwise  -> do
          u2 <- uniformDoublePositive01M gen
          let n = floor (x + 0.5) :: Int
