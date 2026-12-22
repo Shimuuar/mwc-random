@@ -198,28 +198,50 @@ gamma a b gen
   = pkgError "gamma" $ "shape parameter must be positive, got " ++ show a
   | not (b > 0) || isInfinite b
   = pkgError "gamma" $ "scale parameter must be positive, got " ++ show b
-  | otherwise = mainloop
-    where
-      mainloop = do
-        T x v <- innerloop
-        u     <- uniformDoublePositive01M gen
-        let cont =  u > 1 - 0.331 * sqr (sqr x)
-                 && log u > 0.5 * sqr x + a1 * (1 - v + log v) -- Rarely evaluated
-        case () of
-          _| cont      -> mainloop
-           | a >= 1    -> return $! a1 * v * b
-           | otherwise -> do y <- uniformDoublePositive01M gen
-                             return $! y ** (1 / a) * a1 * v * b
-      -- inner loop
-      innerloop = do
-        x <- standard gen
-        case 1 + a2*x of
-          v | v <= 0    -> innerloop
-            | otherwise -> return $! T x (v*v*v)
-      -- constants
-      a' = if a < 1 then a + 1 else a
-      a1 = a' - 1/3
-      a2 = 1 / sqrt(9 * a1)
+  | otherwise = do x <- stdGammaWorker a gen
+                   return $! x * b
+
+
+stdGammaWorker :: (StatefulGen g m)
+  => Double -- Shape. Must be positive
+  -> g
+  -> m Double
+{-# INLINE stdGammaWorker #-}
+stdGammaWorker a gen = mainloop where
+  -- This is implementation of well known algorithm due to
+  -- Marsaglia&Tsang.
+  --
+  -- Acceptance test in paper:
+  --  > y = x/sqrt(9d)
+  --  > v = (1 + y)³
+  --  > log(u) < x²/2 + d·(1 - v + log(v))
+  --
+  -- RHS of inequality is very bad expression numerically. If we
+  -- expand it in powers of `x` we get:
+  --  > x⁴/(108·d) + O(x⁵)
+  -- That's a lot of cancellation. However it's difficult to evaluate robustly.
+  -- and bias introduced by numerical noise is negligible: at 1e-13 for a=3e7.
+  mainloop = do
+    T x v <- innerloop
+    u     <- uniformDoublePositive01M gen
+    let cont =  u > 1 - 0.331 * sqr (sqr x)
+             && log u > 0.5 * sqr x + a1 * (1 - v + log v) -- Rarely evaluated
+    case () of
+      _| cont      -> mainloop
+       | a >= 1    -> return $! a1 * v
+       | otherwise -> do y <- uniformDoublePositive01M gen
+                         return $! y ** (1 / a) * a1 * v
+  -- inner loop
+  innerloop = do
+    x <- standard gen
+    case 1 + a2*x of
+      v | v <= 0    -> innerloop
+        | otherwise -> return $! T x (v*v*v)
+  -- constants
+  a' | a < 1     = a + 1
+     | otherwise = a
+  a1 = a' - 1/3
+  a2 = 1 / sqrt(9 * a1)
 
 
 -- | Random variate generator for the chi square distribution.
@@ -230,7 +252,7 @@ chiSquare :: StatefulGen g m
 {-# INLINE chiSquare #-}
 chiSquare n gen
   | n <= 0    = pkgError "chiSquare" "number of degrees of freedom must be positive"
-  | otherwise = do x <- gamma (0.5 * fromIntegral n) 1 gen
+  | otherwise = do x <- stdGammaWorker (0.5 * fromIntegral n) gen
                    return $! 2 * x
 
 -- | Random variate generator for the geometric distribution,
@@ -274,8 +296,9 @@ beta :: StatefulGen g m
      -> m Double
 {-# INLINE beta #-}
 beta a b gen = do
-  x <- gamma a 1 gen
-  y <- gamma b 1 gen
+  -- FIXME: add validation
+  x <- stdGammaWorker a gen
+  y <- stdGammaWorker b gen
   return $! x / (x+y)
 
 -- | Random variate generator for Dirichlet distribution
@@ -753,3 +776,7 @@ saturatingFloor x
 -- * Atkinson, A. C. (1979). The computer generation of Poisson random
 --   variables. Journal of the Royal Statistical Society: Series C
 --   (Applied Statistics), 28(1), 29-35.
+--
+-- * Marsaglia, G., & Tsang, W. W. (2000). A simple method for
+--   generating gamma variables. ACM Transactions on Mathematical
+--   Software (TOMS), 26(3), 363-372.
