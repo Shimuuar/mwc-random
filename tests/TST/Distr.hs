@@ -43,8 +43,9 @@ tests g0 = testGroup "Distributions"
     [ testProperty "PMF" $ prop_geometric_PMF
     ]
   , testGroup "binomial"
-    [ testProperty "PMF"           $ prop_binomial_PMF
-    , testProperty "beta-binomial" $ prop_betaBinomialMean
+    [ testProperty "PMF"               $ prop_binomial_PMF
+    , testProperty "mean and variance" $ prop_binomialMeanAndVar
+    , testProperty "beta-binomial"     $ prop_betaBinomialMean
     ]
   , testGroup "categorical"
     [ categoricalTest [1]
@@ -254,6 +255,46 @@ prop_binomial_PMF = property $ do
            (n_trial+1)
            (binomial n_trial p)
            (logProbBinomial n_trial p)
+
+prop_binomialMeanAndVar :: CtxStatTest => Property
+prop_binomialMeanAndVar = property $ do
+  seed <- arbitrary
+  p    <- choose (0.25, 0.75)
+  n    <- choose (100,  10^(15::Int))
+  let q  = 1 - p
+      n' = fromIntegral n :: Double
+  pure $ ioProperty $ do
+    gen <- restore seed
+    ks  <- replicateM n_samples $ binomial n p gen
+    let mu  = n' * p
+        var = n' * p * q
+        -- Mean. Normal approximation is used
+        sum_k   = fromInteger $ sum $ fromIntegral <$> ks
+        (n1,n2) = additiveCI n_samples z_num
+          mu var
+        -- Variance-like statistic V=(k - np)².
+        --   μ  = N · npq
+        --   σ² = N · npq·(1 + 2pq(n-3))
+        v       = sum [ sqr (fromIntegral k - mu) | k <- ks ]
+        (v1,v2) = additiveCI n_samples z_num
+          var
+          (var * (1 + 2*p*q*(n'-3)))
+    pure
+      $ counterexample ("seed   = " ++ show seed)
+      $ counterexample ("p      = " ++ show p)
+      $ counterexample ("n      = " ++ show n)
+      $ counterexample ("sum(k) = " ++ show sum_k)
+      $ counterexample ("range  = " ++ show (n1, n2, sum_k >= n1, sum_k <= n2))
+      $ counterexample ("var    = " ++ show v)
+      $ counterexample ("range  = " ++ show (v1, v2, v >= v1, v <= v2))
+      $ (sum_k >= n1) && (sum_k <= n2) && (v >= v1) && (v <= v2)
+  where
+    n_samples = 100 * n_per_bin
+    sqr x = x * x
+    z_num = invErfc p_val * sqrt 2 -- Quantile for standard normal
+    --
+    NPerBin n_per_bin = ?n_per_bin
+    PValue  p_val     = ?p_val
 
 prop_betaBinomialMean :: CtxStatTest => Property
 prop_betaBinomialMean = property $ do
