@@ -458,42 +458,102 @@ binomialTPE n p g = loop
       u <- uniformRM (0.0, p4) g
       v <- uniformDoublePositive01M g
       selectArea u v
-    -- Acceptance / rejection of sample [step 5]
+    -- Acceptance / rejection of sample [Step 5.0]
     acceptReject :: Int -> Double -> m Int
-    acceptReject !ix !v
-      | var <= accept = return ix
-      | otherwise     = loop
+    acceptReject !y !v
+      | k > 20 && k' < nrq / 2.0 - 1.0 = acceptLarge y v k'
+      | otherwise                      = acceptSmall y v
       where
-        var    = log v
-        accept = logFactorial bigM + logFactorial (n - bigM) -
-                 logFactorial ix - logFactorial (n - ix) +
-                 fromIntegral (ix - bigM) * log (p / q)
+        !k  = abs (y - bigM)
+        !k' = fromIntegral k
+    -- Exact ratio test for values close to the mode [Step 5.1]
+    acceptSmall :: Int -> Double -> m Int
+    acceptSmall !y !v
+      | v > f     = loop
+      | otherwise = return y
+      where
+        !s = p / q
+        !a = s * (n' + 1.0)
+        !f | bigM < y  = productUp   (bigM + 1) 1.0
+           | bigM > y  = productDown (y + 1)    1.0
+           | otherwise = 1.0
+        productUp !i !acc
+          | i > y     = acc
+          | otherwise = productUp (i + 1) (acc * (a / fromIntegral i - s))
+        productDown !i !acc
+          | i > bigM  = acc
+          | otherwise = productDown (i + 1) (acc / (a / fromIntegral i - s))
+    -- Asymptotic acceptance test for values far from the mode [Step 5.1]
+    acceptLarge :: Int -> Double -> Double -> m Int
+    acceptLarge !y !v !kd
+      | aLog < t - rho = return y
+      | aLog > t + rho = loop
+      | aLog > detailedLog y = loop
+      | otherwise            = return y
+      where
+        !rho  = (kd / nrq) *
+                ((kd * (kd / 3.0 + 0.625) + 1.0 / 6.0) / nrq + 0.5)
+        !t    = -kd * kd / (2.0 * nrq)
+        !aLog = log v
+    -- Precise acceptance test. Last two terms are subtracted,
+    -- correcting the sign error in the original 1988 paper (as in
+    -- numpy's random_binomial_btpe).
+    detailedLog :: Int -> Double
+    detailedLog !y =
+      let y'    = fromIntegral y
+          bigM' = fromIntegral bigM
+          x1 = y'    + 1
+          f1 = bigM' + 1
+          z  = n' + 1 - bigM'
+          w  = n' - y' + 1
+          x2 = x1 * x1
+          f2 = f1 * f1
+          z2 = z * z
+          w2 = w * w
+      in xm * log (f1 / x1)
+         + (n' - bigM' + 0.5) * log (z / w)
+         + (y' - bigM') * log (w * p / (x1 * q))
+         + stirlingCorr f2 / f1
+         + stirlingCorr z2 / z
+         - stirlingCorr x2 / x1
+         - stirlingCorr w2 / w
+    stirlingCorr :: Double -> Double
+    stirlingCorr !u
+      = (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / u) / u) / u) / u)
+      / 166320.0
     -- Select area to be used [Steps 1-4]
     selectArea :: Double -> Double -> m Int
     selectArea !u !v
-        -- Triangular region
+        -- Triangular region [Step 1]
       | u <= p1 = return $! floor $ xm - p1 * v + u
-        -- Parallelogram region
-      | u <= p2 = do let x = xl + (u - p1) / c
-                         w = v * c + 1.0 - abs (x - xm) / p1
-                     if w > 1 || w <= 0
-                       then loop
-                       else do let ix = floor x
-                               acceptReject ix w
-        -- Left tail
-      | u <= p3 = case floor $ xl + log v / lambdaL of
-          ix | ix < 0    -> loop
-             | otherwise -> do let w = v * (u - p2) * lambdaL
-                               acceptReject ix w
-        -- Right tail
-      | otherwise = case floor $ xr - log v / lambdaR of
-          ix | ix > n    -> loop
-             | otherwise -> do let w = v * (u - p3) * lambdaR
-                               acceptReject ix w
+        -- Parallelogram region [Step 2]
+      | u <= p2 = do
+        let x = xl + (u - p1) / c
+            w = v * c + 1.0 - abs (x - xm) / p1
+        if | w > 1 || w <= 0 -> loop
+           | otherwise       -> acceptReject (floor x) w
+        -- Left tail [Step 3]
+      | u <= p3 = if
+          | v <= 0 -> loop
+          | otherwise -> do
+              let y = floor $ xl + log v / lambdaL
+              if | y < 0     -> loop
+                 | otherwise -> do let v' = v * (u - p2) * lambdaL
+                                   acceptReject y v'
+        -- Right tail [Step 4]
+      | otherwise = if
+          | v <= 0    -> loop
+          | otherwise -> do
+              let y = floor $ xr - log v / lambdaR
+              if | y > n     -> loop
+                 | otherwise -> do let v' = v * (u - p3) * lambdaR
+                                   acceptReject y v'
     ----------------------------------------
     -- Constants used in algorithm. See [Step 0]
     q    = 1 - p
-    np   = fromIntegral n * p
+    n'   = fromIntegral n
+    np   = n' * p
+    nrq  = np * q
     ffm  = np + p
     bigM = floor ffm
     -- Half integer mean (tip of triangle)
