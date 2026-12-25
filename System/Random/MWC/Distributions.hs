@@ -603,13 +603,15 @@ invertBinomial
   -> Double -- 1-p
   -> Double -- Output of PRNG
   -> Int
-invertBinomial !n !p !q !u0 = invert (q^n) u0 0
+invertBinomial !n !p !q !u0
+  = invert (exp $ n' * log1p (-p)) u0 0
   where
     -- We forcing s&a in order to avoid allocating thunks. Those are
     -- more expensive than computing them unconditionally
+    !n' = fromIntegral n
     !s  = p / q
     !a  = fromIntegral (n + 1) * s
-    !np = fromIntegral n * p
+    !np = n' * p
     !bound = min n (floor $ np + 10*sqrt (np * q + 1))
     --
     invert !r !u !x
