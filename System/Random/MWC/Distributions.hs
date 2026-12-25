@@ -584,12 +584,19 @@ binomialTPE n p q g = loop
 -- Kachitvichyanukul1988)
 binomialInv :: StatefulGen g m => Int -> Double -> Double -> g -> m Int
 {-# INLINE binomialInv #-}
-binomialInv n p q g = do
-  u <- uniformDoublePositive01M g
-  return $! invertBinomial n p q u
+binomialInv n p q g = loop where
+  loop = do
+    u <- uniformDoublePositive01M g
+    let k = invertBinomial n p q u
+    if | k < 0     -> loop
+       | otherwise -> pure k
 
 -- This function is defined on top level to avoid inlining it since it's rather
 -- large and we don't need specializations since it's monomorphic anyway
+--
+-- We're computing CDF as sum in this method. And it can to sum below
+-- 1 due to rounding. Algorithm will diverge in this case. We bound it
+-- at ≈10σ.
 invertBinomial
   :: Int    -- N of trials
   -> Double -- probability of success
@@ -600,11 +607,14 @@ invertBinomial !n !p !q !u0 = invert (q^n) u0 0
   where
     -- We forcing s&a in order to avoid allocating thunks. Those are
     -- more expensive than computing them unconditionally
-    !s = p / q
-    !a = fromIntegral (n + 1) * s
+    !s  = p / q
+    !a  = fromIntegral (n + 1) * s
+    !np = fromIntegral n * p
+    !bound = min n (floor $ np + 10*sqrt (np * q + 1))
     --
     invert !r !u !x
       | u <= r    = x
+      | x > bound = -1
       | otherwise = invert r' u' x'
       where
         u' = u - r
