@@ -432,13 +432,13 @@ binomial n p gen
   | p == 0.0 = return 0
   | p == 1.0 = return n
   | p <= 0.5 = if
-      | fromIntegral n * p < inv_thr -> binomialInv n p gen
-      | otherwise                    -> binomialTPE n p gen
+      | n' * p < inv_thr -> binomialInv n p q gen
+      | otherwise        -> binomialTPE n p q gen
   | p > 0.5  = do
-      ix <- case 1 - p of
-        p' | fromIntegral n * p' < inv_thr -> binomialInv n p' gen
-           | otherwise                     -> binomialTPE n p' gen
-      pure $! n - ix
+      k <- if
+        | n' * q < inv_thr -> binomialInv n q p gen
+        | otherwise        -> binomialTPE n q p gen
+      pure $! n - k
     -- Reachable when p is NaN
   | otherwise = pkgError "binomial" "probability must be >= 0 and <= 1"
   where
@@ -446,12 +446,14 @@ binomial n p gen
     -- logic. The paper suggests 10, Ranlib uses 30, R uses 30, Rust uses
     -- 10 and GSL uses 14.
     inv_thr = 10
+    q  = 1 - p
+    n' = fromIntegral n
 
 -- Binomial-Triangle-Parallelogram-Exponential algorithm (BTPE)
 -- described in Kachitvichyanukul1988
-binomialTPE :: forall g m . StatefulGen g m => Int -> Double -> g -> m Int
+binomialTPE :: forall g m . StatefulGen g m => Int -> Double -> Double -> g -> m Int
 {-# INLINE binomialTPE #-}
-binomialTPE n p g = loop
+binomialTPE n p q g = loop
   where
     -- Main accept/reject loop
     loop = do
@@ -550,7 +552,6 @@ binomialTPE n p g = loop
                                    acceptReject y v'
     ----------------------------------------
     -- Constants used in algorithm. See [Step 0]
-    q    = 1 - p
     n'   = fromIntegral n
     np   = n' * p
     nrq  = np * q
@@ -581,24 +582,24 @@ binomialTPE n p g = loop
 
 -- Compute binomial variate using inversion method (BINV in
 -- Kachitvichyanukul1988)
-binomialInv :: StatefulGen g m => Int -> Double -> g -> m Int
+binomialInv :: StatefulGen g m => Int -> Double -> Double -> g -> m Int
 {-# INLINE binomialInv #-}
-binomialInv n p g = do
+binomialInv n p q g = do
   u <- uniformDoublePositive01M g
-  return $! invertBinomial n p u
+  return $! invertBinomial n p q u
 
 -- This function is defined on top level to avoid inlining it since it's rather
 -- large and we don't need specializations since it's monomorphic anyway
 invertBinomial
   :: Int    -- N of trials
   -> Double -- probability of success
+  -> Double -- 1-p
   -> Double -- Output of PRNG
   -> Int
-invertBinomial !n !p !u0 = invert (q^n) u0 0
+invertBinomial !n !p !q !u0 = invert (q^n) u0 0
   where
     -- We forcing s&a in order to avoid allocating thunks. Those are
     -- more expensive than computing them unconditionally
-    q  = 1 - p
     !s = p / q
     !a = fromIntegral (n + 1) * s
     --
