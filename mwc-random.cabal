@@ -121,6 +121,7 @@ test-suite mwc-prop-tests
     TST.MWC
     TST.Distr
     TST.StatTest
+    TST.CT
   build-depends: base
                , mwc-random
                , QuickCheck                 >=2.2

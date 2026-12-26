@@ -10,6 +10,8 @@ import System.Random.MWC
 import TST.Utils
 import qualified TST.MWC
 import qualified TST.Distr
+import qualified TST.CT
+
 
 ----------------------------------------------------------------
 --
@@ -37,4 +39,5 @@ main = do
   defaultMainWithIngredients ingredients $ testGroup "mwc"
     [ TST.MWC.tests   g0
     , TST.Distr.tests g0
+    , TST.CT.tests
     ]
