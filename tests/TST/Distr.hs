@@ -9,6 +9,8 @@ module TST.Distr (tests) where
 
 import Control.Monad
 import Data.Word
+import Data.Bits (finiteBitSize)
+import Data.List (sort)
 import qualified Data.Vector.Unboxed as U
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -258,9 +260,21 @@ prop_binomial_PMF = property $ do
 
 prop_binomialMeanAndVar :: CtxStatTest => Property
 prop_binomialMeanAndVar = property $ do
-  seed <- arbitrary
-  p    <- choose (0.25, 0.75)
-  n    <- choose (100,  10^(15::Int))
+  seed  <- arbitrary
+  (p,n) <- oneof $ concat
+    [ [ -- Simply large N
+        do p <- choose (0.25, 0.75)
+           n <- choose (100,  10^(15::Int))
+           pure (p,n)
+      ],
+      [ -- Very small p, np≈1
+        do k <- choose (14, 18)
+           x <- choose (0.5, 2)
+           let p = 10 ** (-k)
+           pure (p, floor $ x / p)
+      | finiteBitSize (0::Int) == 64
+      ]
+    ]
   let q  = 1 - p
       n' = fromIntegral n :: Double
   pure $ ioProperty $ do
