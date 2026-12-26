@@ -332,13 +332,23 @@ categorical :: (StatefulGen g m, G.Vector v Double)
             -> m Int
 {-# INLINE categorical #-}
 categorical v gen
-    | G.null v = pkgError "categorical" "empty weights!"
-    | otherwise = do
-        let cv  = G.scanl1' (+) v
-        p <- (G.last cv *) <$> uniformDoublePositive01M gen
-        return $! case G.findIndex (>=p) cv of
-                    Just i  -> i
-                    Nothing -> pkgError "categorical" "bad weights!"
+  | G.null v
+    = pkgError "categorical" "empty weights!"
+  | not (s > 0) || isInfinite s
+    = pkgError "categorical" "cannot normalize weights"
+  | otherwise = do
+      u <- (*s) <$> uniformDoublePositive01M gen
+      let find !p i
+            | i == n1   = i
+            | u <= p'   = i
+            | otherwise = find p' (i+1)
+            where p' = p + G.unsafeIndex v i
+      pure $! find 0 0
+  where
+    n  = G.length v
+    n1 = n - 1
+    s  = G.sum v
+
 
 -- | Random variate generator for categorical distribution where the
 --   weights are in the log domain. It's implemented in terms of

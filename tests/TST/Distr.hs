@@ -51,10 +51,10 @@ tests g0 = testGroup "Distributions"
     ]
   , testGroup "categorical"
     [ categoricalTest [1]
-    , categoricalTest [0.5,  0.5]
+    , categoricalTest [1.5,  1.5]
     , categoricalTest [0.25, 0.25, 0.25, 0.25]
     , categoricalTest [0.25, 0.5,  0.25]
-    , categoricalTest [1/3,  1/3,  1/3]
+    , categoricalTest [1/33, 1/33, 2/33]
     , categoricalTest [0.1,  0.9]
     , categoricalTest (replicate 10 0.1)
     ]
@@ -346,14 +346,15 @@ betaBinomial a b n g = do
 ----------------------------------------------------------------
 
 categoricalTest :: CtxStatTest => [Double] -> TestTree
-categoricalTest ps
-  = testProperty (show ps)
+categoricalTest ws
+  = testProperty (show ws)
   $ chi2test
-      (length ps)
-      (MWC.categorical probs)
+      (length ws)
+      (MWC.categorical weights)
       (\i -> log $ probs U.! i)
   where
-    probs = U.fromList ps
+    weights = U.fromList ws
+    probs   = U.map (/ U.sum weights) weights
 
 logCategoricalTest :: CtxStatTest => [Double] -> TestTree
 logCategoricalTest ps
