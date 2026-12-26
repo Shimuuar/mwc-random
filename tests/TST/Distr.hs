@@ -2,19 +2,21 @@
 {-# LANGUAGE ImplicitParams   #-}
 {-# LANGUAGE LambdaCase       #-}
 {-# LANGUAGE RankNTypes       #-}
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE ViewPatterns     #-}
 -- |
 module TST.Distr (tests) where
 
 import Control.Monad
+import Data.Word
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck
 import Numeric.SpecFunctions (erfc,invErfc,incompleteGamma,incompleteBeta,logFactorial,logChoose,log1p,expm1)
 
 import System.Random.Stateful
-import System.Random.MWC
-import System.Random.MWC.Distributions
+import System.Random.MWC               as MWC
+import System.Random.MWC.Distributions as MWC
 import TST.Utils
 import TST.StatTest
 
@@ -58,7 +60,31 @@ tests g0 = testGroup "Distributions"
     [ testProperty "standard" $ prop_Standard
     , testProperty "normal"   $ prop_Normal
     ]
+  , testGroup "uniform"
+    -- Here we specifically test uniform generator implemented in this
+    -- library
+    [ testProperty "Word8" prop_uniformWord8
+    ]
   ]
+
+----------------------------------------------------------------
+-- Uniform
+----------------------------------------------------------------
+
+prop_uniformWord8 :: CtxStatTest => Property
+prop_uniformWord8 = property $ do
+  a0 <- arbitrary @Word8
+  b0 <- arbitrary @Word8
+  let a = min a0 b0 :: Word8
+      b = max a0 b0 :: Word8
+      n = fromIntegral $ b - a + 1 :: Int
+  pure $ counterexample ("a = " ++ show a)
+       $ counterexample ("b = " ++ show b)
+       $ chi2test
+          n
+          (fmap (\i -> fromIntegral (i - a)) . MWC.uniformR (a, b))
+          (\_ -> 1 / fromIntegral n)
+
 
 ----------------------------------------------------------------
 -- Exponential
