@@ -9,6 +9,7 @@ module TST.Distr (tests) where
 
 import Control.Monad
 import Data.Word
+import qualified Data.Vector.Unboxed as U
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck
@@ -40,6 +41,24 @@ tests g0 = testGroup "Distributions"
   , testGroup "binomial"
     [ testProperty "PMF"           $ prop_binomial_PMF
     , testProperty "beta-binomial" $ prop_betaBinomialMean
+    ]
+  , testGroup "categorical"
+    [ categoricalTest [1]
+    , categoricalTest [0.5,  0.5]
+    , categoricalTest [0.25, 0.25, 0.25, 0.25]
+    , categoricalTest [0.25, 0.5,  0.25]
+    , categoricalTest [1/3,  1/3,  1/3]
+    , categoricalTest [0.1,  0.9]
+    , categoricalTest (replicate 10 0.1)
+    ]
+  , testGroup "logCategorical"
+    [ logCategoricalTest [1]
+    , logCategoricalTest [0.5,  0.5]
+    , logCategoricalTest [0.25, 0.25, 0.25, 0.25]
+    , logCategoricalTest [0.25, 0.5,  0.25]
+    , logCategoricalTest [1/3,  1/3,  1/3]
+    , logCategoricalTest [0.1,  0.9]
+    , logCategoricalTest (replicate 10 0.1)
     ]
   , testGroup "beta"
     [ testProperty "CDF" $ prop_Beta
@@ -225,6 +244,32 @@ betaBinomial :: StatefulGen g m =>
 betaBinomial a b n g = do
   p <- beta a b g
   binomial n p g
+
+
+----------------------------------------------------------------
+-- Categorical
+----------------------------------------------------------------
+
+categoricalTest :: CtxStatTest => [Double] -> TestTree
+categoricalTest ps
+  = testProperty (show ps)
+  $ chi2test
+      (length ps)
+      (MWC.categorical probs)
+      (\i -> log $ probs U.! i)
+  where
+    probs = U.fromList ps
+
+logCategoricalTest :: CtxStatTest => [Double] -> TestTree
+logCategoricalTest ps
+  = testProperty (show ps)
+  $ chi2test
+      (length ps)
+      (MWC.logCategorical logWeights)
+      (\i -> log $ probs U.! i)
+  where
+    probs      = U.fromList ps
+    logWeights = U.map log probs
 
 
 ----------------------------------------------------------------
