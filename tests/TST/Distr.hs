@@ -179,16 +179,15 @@ prop_poissonMeanAndVar = property $ do
     --
     -- It's Poisson distributed with λ=lambda * n_samples.
     -- Normal approximation for quantiles works acceptably here
-    let sum_k = fromInteger $ sum $ fromIntegral <$> ks
-        n     = fromIntegral n_samples
-        n1    = λ*n - z_num * sqrt (λ*n)
-        n2    = λ*n + z_num * sqrt (λ*n)
-    -- Variance-like. Again we'll use normal distribution:
+    let sum_k   = fromInteger $ sum $ fromIntegral <$> ks
+        (n1,n2) = additiveCI n_samples z_num
+          λ λ
+    -- Variance-like statistics V=(k-λ)². Again we'll use normal approximation:
     --   μ  = N·λ
     --   σ² = N·(λ + 2λ²)
-    let v  = sum [ sqr (fromIntegral k - λ) | k <- ks ]
-        v1 = n*λ - z_num * sqrt (n*(λ + 2 * (sqr λ)))
-        v2 = n*λ + z_num * sqrt (n*(λ + 2 * (sqr λ)))
+    let v       = sum [ sqr (fromIntegral k - λ) | k <- ks ]
+        (v1,v2) = additiveCI n_samples z_num
+          λ (λ + 2 * (sqr λ))
     pure
       $ counterexample ("seed   = " ++ show seed)
       $ counterexample ("lambda = " ++ show λ)
@@ -419,7 +418,16 @@ prop_ChiSquare = property $ do
 -- Helpers
 ----------------------------------------------------------------
 
-
+additiveCI
+  :: Int    -- N of samples
+  -> Double -- Z-value (number of standard deviations
+  -> Double -- Mean of single sample
+  -> Double -- Variance of single sample
+  -> (Double,Double)
+additiveCI (fromIntegral -> n) z_val μ v
+  = ( m - d, m + d )
+  where m = n * μ
+        d = z_val * sqrt (n * v)
 
 -- Check that generated value satisfy property at maximum and minimum
 -- values produced by generator. Suitable for generators using
