@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE BangPatterns, GADTs, FlexibleContexts, ScopedTypeVariables #-}
 -- |
@@ -44,15 +45,18 @@ module System.Random.MWC.Distributions
 
 import Prelude hiding (mapM)
 import Control.Monad.Primitive (PrimMonad, PrimState)
-import Data.Bits ((.&.))
+import Data.Bits
 import Data.Foldable (foldl')
 import Data.Traversable (mapM)
-import Data.Word (Word32)
+import Data.Word (Word32,Word64)
 import System.Random.Stateful (StatefulGen(..),Uniform(..),UniformRange(..),uniformDoublePositive01M, uniformDouble01M)
 import qualified Data.Vector.Unboxed         as I
 import qualified Data.Vector.Generic         as G
 import qualified Data.Vector.Generic.Mutable as M
-import Numeric.SpecFunctions (logFactorial)
+import Numeric.SpecFunctions           (logFactorial,log1p,expm1,stirlingError)
+import Numeric.SpecFunctions.Extra     (bd0)
+import Numeric.MathFunctions.Constants (m_ln_sqrt_2_pi)
+
 
 -- Unboxed 2-tuple
 data T = T {-# UNPACK #-} !Double {-# UNPACK #-} !Double
@@ -137,11 +141,13 @@ exponential :: StatefulGen g m
             -> g                 -- ^ Generator
             -> m Double
 {-# INLINE exponential #-}
-exponential b gen = do
-  x <- uniformDoublePositive01M gen
-  -- (0 - log x) rather than negate (log x): at x = 1 the latter is -0.0
-  return $! (0 - log x) / b
-
+exponential b
+  | not (b > 0) || isInfinite b
+    = pkgError "exponential" $ "invalid rate: " ++ show b
+  | otherwise
+    = twoTailedInversion
+    (\p -> -(log1p (-p) / b))       -- CDF
+    (\p -> -(log (p + p_2_65) / b)) -- SF
 
 -- | Generate truncated exponentially distributed random variate with
 -- given rate parameter: its density on the range is proportional to
@@ -153,12 +159,32 @@ truncatedExp :: StatefulGen g m
              -> g                 -- ^ Generator.
              -> m Double
 {-# INLINE truncatedExp #-}
-truncatedExp rate (a,b) gen = do
-  -- We shift a to 0 and then generate distribution truncated to [0,b-a]
-  -- It's easier
-  let delta = b - a
-  p <- uniformDoublePositive01M gen
-  return $! a - log ( (1 - p) + p*exp(-rate*delta)) / rate
+-- NOTE:
+--
+-- > CDF = 1 - exp(-k(x-a))
+--       / 1 - exp(-k(b-a))
+-- > SF  = exp(k(b-x)) - 1
+--       / exp(k(b-a)) - 1
+truncatedExp k (a,b)
+  | not (k > 0) || isInfinite k
+    = pkgError "truncatedExp" $ "rate must be positive, got" ++ show k
+  | not (b > a) || isInfinite a
+    = pkgError "truncatedExp" $ "bad range, got" ++ show (a,b)
+  | otherwise
+    = twoTailedInversion invCDF invSF
+  where
+    invCDF p = a - log1p(p * expm1(-l)) / k
+    -- For SF inversion we must take care that intermediate expression
+    -- doesn't overflow. `l` can be large!
+    invSF  p
+      -- No overflow. exp(700)≈1e304
+      | l < 700   = b - log1p(p * expm1(l)) / k
+      -- In case of overflow upper bound is so far away we cannot reach
+      -- it. We can simply sample from upper tail of exponential
+      | otherwise = a - (log (p + p_2_65) / k)
+    --
+    l = k * (b - a)
+
 
 -- | Random variate generator for gamma distribution.
 gamma :: (StatefulGen g m)
@@ -172,28 +198,50 @@ gamma a b gen
   = pkgError "gamma" $ "shape parameter must be positive, got " ++ show a
   | not (b > 0) || isInfinite b
   = pkgError "gamma" $ "scale parameter must be positive, got " ++ show b
-  | otherwise = mainloop
-    where
-      mainloop = do
-        T x v <- innerloop
-        u     <- uniformDoublePositive01M gen
-        let cont =  u > 1 - 0.331 * sqr (sqr x)
-                 && log u > 0.5 * sqr x + a1 * (1 - v + log v) -- Rarely evaluated
-        case () of
-          _| cont      -> mainloop
-           | a >= 1    -> return $! a1 * v * b
-           | otherwise -> do y <- uniformDoublePositive01M gen
-                             return $! y ** (1 / a) * a1 * v * b
-      -- inner loop
-      innerloop = do
-        x <- standard gen
-        case 1 + a2*x of
-          v | v <= 0    -> innerloop
-            | otherwise -> return $! T x (v*v*v)
-      -- constants
-      a' = if a < 1 then a + 1 else a
-      a1 = a' - 1/3
-      a2 = 1 / sqrt(9 * a1)
+  | otherwise = do x <- stdGammaWorker a gen
+                   return $! x * b
+
+
+stdGammaWorker :: (StatefulGen g m)
+  => Double -- Shape. Must be positive
+  -> g
+  -> m Double
+{-# INLINE stdGammaWorker #-}
+stdGammaWorker a gen = mainloop where
+  -- This is implementation of well known algorithm due to
+  -- Marsaglia&Tsang.
+  --
+  -- Acceptance test in paper:
+  --  > y = x/sqrt(9d)
+  --  > v = (1 + y)³
+  --  > log(u) < x²/2 + d·(1 - v + log(v))
+  --
+  -- RHS of inequality is very bad expression numerically. If we
+  -- expand it in powers of `x` we get:
+  --  > x⁴/(108·d) + O(x⁵)
+  -- That's a lot of cancellation. However it's difficult to evaluate robustly.
+  -- and bias introduced by numerical noise is negligible: at 1e-13 for a=3e7.
+  mainloop = do
+    T x v <- innerloop
+    u     <- uniformDoublePositive01M gen
+    let cont =  u > 1 - 0.331 * sqr (sqr x)
+             && log u > 0.5 * sqr x + a1 * (1 - v + log v) -- Rarely evaluated
+    case () of
+      _| cont      -> mainloop
+       | a >= 1    -> return $! a1 * v
+       | otherwise -> do y <- uniformDoublePositive01M gen
+                         return $! y ** (1 / a) * a1 * v
+  -- inner loop
+  innerloop = do
+    x <- standard gen
+    case 1 + a2*x of
+      v | v <= 0    -> innerloop
+        | otherwise -> return $! T x (v*v*v)
+  -- constants
+  a' | a < 1     = a + 1
+     | otherwise = a
+  a1 = a' - 1/3
+  a2 = 1 / sqrt(9 * a1)
 
 
 -- | Random variate generator for the chi square distribution.
@@ -204,12 +252,15 @@ chiSquare :: StatefulGen g m
 {-# INLINE chiSquare #-}
 chiSquare n gen
   | n <= 0    = pkgError "chiSquare" "number of degrees of freedom must be positive"
-  | otherwise = do x <- gamma (0.5 * fromIntegral n) 1 gen
+  | otherwise = do x <- stdGammaWorker (0.5 * fromIntegral n) gen
                    return $! 2 * x
 
 -- | Random variate generator for the geometric distribution,
 -- computing the number of failures before success. Distribution's
 -- support is [0..].
+--
+-- For very small p (less than 1e-19) generated start to get too large
+-- to be represented by 64-bit @Int@. They're clamped to @maxBound@.
 geometric0 :: StatefulGen g m
            => Double            -- ^ /p/ success probability lies in (0,1]
            -> g                 -- ^ Generator
@@ -218,21 +269,24 @@ geometric0 :: StatefulGen g m
 geometric0 p gen
   | p == 1          = return 0
   | p >  0 && p < 1 = do q <- uniformDoublePositive01M gen
-                         -- FIXME: We want to use log1p here but it will
-                         --        introduce dependency on math-functions.
-                         return $! floor $ log q / log (1 - p)
-  | otherwise       = pkgError "geometric0" "probability out of [0,1] range"
+                         return $! saturatingFloor $ log q / log1p (-p)
+  | otherwise       = pkgError "geometric0" "probability out of (0,1] range"
+
 
 -- | Random variate generator for geometric distribution for number of
 -- trials. Distribution's support is [1..] (i.e. just 'geometric0'
 -- shifted by 1).
+--
+-- For very small p (less than 1e-19) generated start to get too large
+-- to be represented by 64-bit @Int@. They're clamped to @maxBound@.
 geometric1 :: StatefulGen g m
            => Double            -- ^ /p/ success probability lies in (0,1]
            -> g                 -- ^ Generator
            -> m Int
 {-# INLINE geometric1 #-}
-geometric1 p gen = do n <- geometric0 p gen
-                      return $! n + 1
+geometric1 p gen = geometric0 p gen >>= \case
+  n | n == maxBound -> pure n
+    | otherwise     -> pure $! n + 1
 
 -- | Random variate generator for Beta distribution
 beta :: StatefulGen g m
@@ -242,8 +296,9 @@ beta :: StatefulGen g m
      -> m Double
 {-# INLINE beta #-}
 beta a b gen = do
-  x <- gamma a 1 gen
-  y <- gamma b 1 gen
+  -- FIXME: add validation
+  x <- stdGammaWorker a gen
+  y <- stdGammaWorker b gen
   return $! x / (x+y)
 
 -- | Random variate generator for Dirichlet distribution
@@ -377,13 +432,13 @@ binomial n p gen
   | p == 0.0 = return 0
   | p == 1.0 = return n
   | p <= 0.5 = if
-      | fromIntegral n * p < inv_thr -> binomialInv n p gen
-      | otherwise                    -> binomialTPE n p gen
+      | n' * p < inv_thr -> binomialInv n p q gen
+      | otherwise        -> binomialTPE n p q gen
   | p > 0.5  = do
-      ix <- case 1 - p of
-        p' | fromIntegral n * p' < inv_thr -> binomialInv n p' gen
-           | otherwise                     -> binomialTPE n p' gen
-      pure $! n - ix
+      k <- if
+        | n' * q < inv_thr -> binomialInv n q p gen
+        | otherwise        -> binomialTPE n q p gen
+      pure $! n - k
     -- Reachable when p is NaN
   | otherwise = pkgError "binomial" "probability must be >= 0 and <= 1"
   where
@@ -391,54 +446,115 @@ binomial n p gen
     -- logic. The paper suggests 10, Ranlib uses 30, R uses 30, Rust uses
     -- 10 and GSL uses 14.
     inv_thr = 10
+    q  = 1 - p
+    n' = fromIntegral n
 
 -- Binomial-Triangle-Parallelogram-Exponential algorithm (BTPE)
 -- described in Kachitvichyanukul1988
-binomialTPE :: forall g m . StatefulGen g m => Int -> Double -> g -> m Int
+binomialTPE :: forall g m . StatefulGen g m => Int -> Double -> Double -> g -> m Int
 {-# INLINE binomialTPE #-}
-binomialTPE n p g = loop
+binomialTPE n p q g = loop
   where
     -- Main accept/reject loop
     loop = do
       u <- uniformRM (0.0, p4) g
       v <- uniformDoublePositive01M g
       selectArea u v
-    -- Acceptance / rejection of sample [step 5]
+    -- Acceptance / rejection of sample [Step 5.0]
     acceptReject :: Int -> Double -> m Int
-    acceptReject !ix !v
-      | var <= accept = return ix
-      | otherwise     = loop
+    acceptReject !y !v
+      | k > 20 && k' < nrq / 2.0 - 1.0 = acceptLarge y v k'
+      | otherwise                      = acceptSmall y v
       where
-        var    = log v
-        accept = logFactorial bigM + logFactorial (n - bigM) -
-                 logFactorial ix - logFactorial (n - ix) +
-                 fromIntegral (ix - bigM) * log (p / q)
+        !k  = abs (y - bigM)
+        !k' = fromIntegral k
+    -- Exact ratio test for values close to the mode [Step 5.1]
+    acceptSmall :: Int -> Double -> m Int
+    acceptSmall !y !v
+      | v > f     = loop
+      | otherwise = return y
+      where
+        !s = p / q
+        !a = s * (n' + 1.0)
+        !f | bigM < y  = productUp   (bigM + 1) 1.0
+           | bigM > y  = productDown (y + 1)    1.0
+           | otherwise = 1.0
+        productUp !i !acc
+          | i > y     = acc
+          | otherwise = productUp (i + 1) (acc * (a / fromIntegral i - s))
+        productDown !i !acc
+          | i > bigM  = acc
+          | otherwise = productDown (i + 1) (acc / (a / fromIntegral i - s))
+    -- Asymptotic acceptance test for values far from the mode [Step 5.1]
+    acceptLarge :: Int -> Double -> Double -> m Int
+    acceptLarge !y !v !kd
+      | aLog < t - rho = return y
+      | aLog > t + rho = loop
+      | aLog > detailedLog y = loop
+      | otherwise            = return y
+      where
+        !rho  = (kd / nrq) *
+                ((kd * (kd / 3.0 + 0.625) + 1.0 / 6.0) / nrq + 0.5)
+        !t    = -kd * kd / (2.0 * nrq)
+        !aLog = log v
+    -- Precise acceptance test. Last two terms are subtracted,
+    -- correcting the sign error in the original 1988 paper (as in
+    -- numpy's random_binomial_btpe).
+    detailedLog :: Int -> Double
+    detailedLog !y =
+      let y'    = fromIntegral y
+          bigM' = fromIntegral bigM
+          x1 = y'    + 1
+          f1 = bigM' + 1
+          z  = n' + 1 - bigM'
+          w  = n' - y' + 1
+          x2 = x1 * x1
+          f2 = f1 * f1
+          z2 = z * z
+          w2 = w * w
+      in xm * log (f1 / x1)
+         + (n' - bigM' + 0.5) * log (z / w)
+         + (y' - bigM') * log (w * p / (x1 * q))
+         + stirlingCorr f2 / f1
+         + stirlingCorr z2 / z
+         - stirlingCorr x2 / x1
+         - stirlingCorr w2 / w
+    stirlingCorr :: Double -> Double
+    stirlingCorr !u
+      = (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / u) / u) / u) / u)
+      / 166320.0
     -- Select area to be used [Steps 1-4]
     selectArea :: Double -> Double -> m Int
     selectArea !u !v
-        -- Triangular region
+        -- Triangular region [Step 1]
       | u <= p1 = return $! floor $ xm - p1 * v + u
-        -- Parallelogram region
-      | u <= p2 = do let x = xl + (u - p1) / c
-                         w = v * c + 1.0 - abs (x - xm) / p1
-                     if w > 1 || w <= 0
-                       then loop
-                       else do let ix = floor x
-                               acceptReject ix w
-        -- Left tail
-      | u <= p3 = case floor $ xl + log v / lambdaL of
-          ix | ix < 0    -> loop
-             | otherwise -> do let w = v * (u - p2) * lambdaL
-                               acceptReject ix w
-        -- Right tail
-      | otherwise = case floor $ xr - log v / lambdaR of
-          ix | ix > n    -> loop
-             | otherwise -> do let w = v * (u - p3) * lambdaR
-                               acceptReject ix w
+        -- Parallelogram region [Step 2]
+      | u <= p2 = do
+        let x = xl + (u - p1) / c
+            w = v * c + 1.0 - abs (x - xm) / p1
+        if | w > 1 || w <= 0 -> loop
+           | otherwise       -> acceptReject (floor x) w
+        -- Left tail [Step 3]
+      | u <= p3 = if
+          | v <= 0 -> loop
+          | otherwise -> do
+              let y = floor $ xl + log v / lambdaL
+              if | y < 0     -> loop
+                 | otherwise -> do let v' = v * (u - p2) * lambdaL
+                                   acceptReject y v'
+        -- Right tail [Step 4]
+      | otherwise = if
+          | v <= 0    -> loop
+          | otherwise -> do
+              let y = floor $ xr - log v / lambdaR
+              if | y > n     -> loop
+                 | otherwise -> do let v' = v * (u - p3) * lambdaR
+                                   acceptReject y v'
     ----------------------------------------
     -- Constants used in algorithm. See [Step 0]
-    q    = 1 - p
-    np   = fromIntegral n * p
+    n'   = fromIntegral n
+    np   = n' * p
+    nrq  = np * q
     ffm  = np + p
     bigM = floor ffm
     -- Half integer mean (tip of triangle)
@@ -466,29 +582,41 @@ binomialTPE n p g = loop
 
 -- Compute binomial variate using inversion method (BINV in
 -- Kachitvichyanukul1988)
-binomialInv :: StatefulGen g m => Int -> Double -> g -> m Int
+binomialInv :: StatefulGen g m => Int -> Double -> Double -> g -> m Int
 {-# INLINE binomialInv #-}
-binomialInv n p g = do
-  u <- uniformDoublePositive01M g
-  return $! invertBinomial n p u
+binomialInv n p q g = loop where
+  loop = do
+    u <- uniformDoublePositive01M g
+    let k = invertBinomial n p q u
+    if | k < 0     -> loop
+       | otherwise -> pure k
 
 -- This function is defined on top level to avoid inlining it since it's rather
 -- large and we don't need specializations since it's monomorphic anyway
+--
+-- We're computing CDF as sum in this method. And it can to sum below
+-- 1 due to rounding. Algorithm will diverge in this case. We bound it
+-- at ≈10σ.
 invertBinomial
   :: Int    -- N of trials
   -> Double -- probability of success
+  -> Double -- 1-p
   -> Double -- Output of PRNG
   -> Int
-invertBinomial !n !p !u0 = invert (q^n) u0 0
+invertBinomial !n !p !q !u0
+  = invert (exp $ n' * log1p (-p)) u0 0
   where
     -- We forcing s&a in order to avoid allocating thunks. Those are
     -- more expensive than computing them unconditionally
-    q  = 1 - p
-    !s = p / q
-    !a = fromIntegral (n + 1) * s
+    !n' = fromIntegral n
+    !s  = p / q
+    !a  = fromIntegral (n + 1) * s
+    !np = n' * p
+    !bound = min n (floor $ np + 10*sqrt (np * q + 1))
     --
     invert !r !u !x
       | u <= r    = x
+      | x > bound = -1
       | otherwise = invert r' u' x'
       where
         u' = u - r
@@ -515,7 +643,7 @@ poisson lambda gen
   | lambda >  10 = poissonAtkinson     lambda gen
   | lambda >= 0  = poissonInterArrival lambda gen
   | otherwise
-    = pkgError "poisson" "Lambda parameter must be greater than zero"
+    = pkgError "poisson" $ "Lambda parameter must be >=0, got " ++ show lambda
 
 maxPoissonLam :: Double
 maxPoissonLam = m - 10 * sqrt m where
@@ -539,37 +667,78 @@ poissonInterArrival lambda gen = do
         if p' <= bigL then return $! k else loop (k+1) p'
       bigL = exp (negate lambda)
 
--- Attributed to Atkinson, via Casella. Uses a rejection
--- method that uses logistic distribution as the envelope
--- distribution.
+-- Rejection sampling by Atkinson, algorithm PA in original paper
+--
+-- This method uses rejection sampling with logistic distribution as
+-- the envelope distribution. Note that algorithm as described in
+-- paper allow some simplifications:
+--
+-- Step1:
+--  > u1 ~ U(0,1)
+--  > t  = log(u1 / (1 - u1)      -- Standard logistic
+--  > x  = (α - t)/β
+--
+-- Then LHS in acceptance test in step 4 could be simplified:
+--  > t + log(u2/(1+exp(t))^2)
+--  > log(u2) + log(u1·(1-u1))
+--
+--
+-- Another problem is catastrophic loss of precision in RHS of
+-- acceptance test:
+--  > logC - λ + log(β) + N·log(λ) - logFactorial(n)
+--
+-- For large λ we can take N≈λ and use Stirling approximation. For
+-- leading terms we get proper catastrophe:
+--  > -λ + λ·log(λ) - λ·log(λ) + λ
+--
+-- So we use Stirling approximation to manually cancel leading terms:
+--  > logPMF = -λ + n·log(λ) - logFactorial(n)
+--  >        = -λ + n·log(λ) - (n·log(n) - n + 1/2·log(n) + log(sqrt(2π)))
+--  >        = n·log(λ/n) + (n - λ) - 1/2·log(n) - log(sqrt(2π))
 poissonAtkinson :: forall g m . StatefulGen g m
   => Double    -- ^ Rate parameter, also known as lambda
   -> g         -- ^ Generator
   -> m Int
 {-# INLINE poissonAtkinson #-}
-poissonAtkinson lambda gen = loop
-  where loop :: m Int
-        loop = do
-          bigU <- uniformDouble01M gen
-          let x = (alpha - log ((1.0 - bigU) / bigU)) / bbeta
-          if x < (-0.5)
-            then loop 
-            else do
-              bigV <- uniformDouble01M gen
-              let n = floor (x + 0.5) :: Int
-                  y = alpha - bbeta * x
-                  logFacN = logFactorial n
-                  lhs = y + log (bigV / (1.0 + exp y)**2)
-                  rhs = bigK + fromIntegral n * logLambda - logFacN
-              if lhs <= rhs 
-                then return n 
-                else loop
-        bigC,alpha,bbeta,bigK,logLambda :: Double
-        bigC      = 0.767 - 3.36 / lambda
-        bbeta     = pi / sqrt (3.0 * lambda)
-        alpha     = bbeta * lambda
-        bigK      = log bigC - lambda - log bbeta
-        logLambda = log lambda
+poissonAtkinson lambda gen = loop where
+  loop :: m Int
+  loop = do
+    -- Sample from logistic envelope
+    --
+    -- We sample `u1` in range (0,0.5] and use bit 63 as sign of `t`.
+    -- `u1` is also used for computation of `u1(1-u1)`, this
+    -- expression is symmetric around 0.5 so we can use `u1` here
+    w64::Word64 <- uniformM gen
+    let u1 = fromIntegral (clearBit w64 63) / fromIntegral (maxBound::Word64) + p_2_65
+        t0 = log (u1 / (1 - u1))
+        t | testBit w64 63 = -t0
+          | otherwise      =  t0
+    let x = (alpha - t) / bbeta
+    -- Acceptance test
+    if | x <  -0.5                         -> loop
+       | x >= fromIntegral (maxBound::Int) -> loop
+       | otherwise  -> do
+         u2 <- uniformDoublePositive01M gen
+         let n   = floor (x + 0.5) :: Int
+             lhs = log u2 + log u1 + log1p (-u1)
+             rhs = bigK + logPMF n
+         if lhs <= rhs
+           then return n
+           else loop
+  --
+  alpha,bbeta,bigC,bigK,logLambda :: Double
+  bbeta     = pi / sqrt (3.0 * lambda) -- Inverse scale of logistic envelope
+  alpha     = bbeta * lambda           -- Mean of logistic envelope
+  bigC      = 0.767 - 3.36 / lambda
+  bigK      = log bigC - log bbeta
+  logLambda = log lambda
+  --
+  logPMF 0 = -lambda
+  logPMF n
+    | lambda <= 35 = -lambda + n' * logLambda - logFactorial n
+    | otherwise    = -bd0 n' lambda - 0.5*log n' - m_ln_sqrt_2_pi - stirlingError n'
+    where n' = fromIntegral n
+
 
 -- | Random variate generator for the Weibull distribution.
 weibull :: StatefulGen g m
@@ -597,6 +766,62 @@ tStudent df gen
       denom <- gamma (df / 2) 1 gen
       return $! sqrt (df / 2) * num / sqrt denom
 
+
+-- Invert quantile function using
+--
+-- See NOTE: [Quantile function reconditioning]
+twoTailedInversion
+  :: StatefulGen g m
+  => (Double -> Double) -- Inverse CDF
+  -> (Double -> Double) -- Inverse SF
+  -> g
+  -> m Double
+{-# INLINE twoTailedInversion #-}
+twoTailedInversion invCDF invSF g = do
+  w::Word64 <- uniformM g
+  let x | testBit w top = invSF  $ fromIntegral (clearBit w top) / m
+        | otherwise     = invCDF $ fromIntegral w / m
+  return $! x
+  where
+    top = 63 -- top bit
+    m   = fromIntegral (maxBound :: Word64) :: Double
+
+-- 2^{-65}.
+--
+-- 2^{-64} is smallest nonzero Double in range [0,1] which could be
+-- generated by random. When we need to generate nonzero we offset it
+-- by half step.
+p_2_65 :: Double
+p_2_65 = 2.710505431213761e-20
+
+
+saturatingFloor :: Double -> Int
+saturatingFloor x
+  | x >= maxX = maxBound
+  | otherwise = floor x
+  where
+    maxX = fromIntegral (maxBound :: Int) :: Double
+
+
+-- NOTE: [Quantile function reconditioning]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+--
+-- We use trick described in Pedersen2017. Standard inversion method
+-- uses:
+--
+--  > x = CDF⁻¹(p)
+--
+-- It's however poorly conditioned for p close to 1. To combat this we
+-- use instead:
+--
+--  > x | p <= 0.5 = CDF⁻¹(p)
+--  >   | p >  0.5 = SF⁻¹(1-p)
+--
+-- And compute p or 1-p as (w & 2^64-1) / 2^64 depending on whether
+-- topmost bit is set. This way we don't suffer from precision loss.
+
+
+
 -- $references
 --
 -- * Doornik, J.A. (2005) An improved ziggurat method to generate
@@ -618,7 +843,13 @@ tStudent df gen
 --   Springer Verlag. Chapter 10: Discrete Univariate Distributions.
 --   <http://https://luc.devroye.org/chapter_ten.pdf>
 -- 
--- * Robert, C.P. & Casella, G. Monte Carlo Statistical Methods.
---   Springer Texts in Statistics. Algorithm A6: Atkinson's Method
---   for Generating Poisson Random Variables.
---   <https://mcube.lab.nycu.edu.tw/~cfung/docs/books/robert2004monte_carlo_statistical_methods.pdf>
+-- * Pedersen, K. (2017). Reconditioning your quantile function. arXiv
+--   preprint arXiv:1704.07949.
+--
+-- * Atkinson, A. C. (1979). The computer generation of Poisson random
+--   variables. Journal of the Royal Statistical Society: Series C
+--   (Applied Statistics), 28(1), 29-35.
+--
+-- * Marsaglia, G., & Tsang, W. W. (2000). A simple method for
+--   generating gamma variables. ACM Transactions on Mathematical
+--   Software (TOMS), 26(3), 363-372.

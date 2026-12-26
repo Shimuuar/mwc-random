@@ -9,6 +9,8 @@ module TST.Distr (tests) where
 
 import Control.Monad
 import Data.Word
+import Data.Bits (finiteBitSize)
+import Data.List (sort)
 import qualified Data.Vector.Unboxed as U
 import Test.Tasty
 import Test.Tasty.HUnit
@@ -28,6 +30,10 @@ tests g0 = testGroup "Distributions"
     [ testProperty "PDF" prop_Exponential
     , testCase "endpoints" exponentialEndpoint
     ]
+  , testGroup "truncated exponential"
+    [ testProperty "PDF"       prop_TruncatedExponential
+    , testProperty "endpoints" truncatedExponentialEndpoint
+    ]
   , testGroup "poisson"
     [ testCase "lambda=0" $ do
         n <- poisson 0 g0
@@ -39,8 +45,9 @@ tests g0 = testGroup "Distributions"
     [ testProperty "PMF" $ prop_geometric_PMF
     ]
   , testGroup "binomial"
-    [ testProperty "PMF"           $ prop_binomial_PMF
-    , testProperty "beta-binomial" $ prop_betaBinomialMean
+    [ testProperty "PMF"               $ prop_binomial_PMF
+    , testProperty "mean and variance" $ prop_binomialMeanAndVar
+    , testProperty "beta-binomial"     $ prop_betaBinomialMean
     ]
   , testGroup "categorical"
     [ categoricalTest [1]
@@ -125,13 +132,49 @@ prop_Exponential = property $ do
 
 
 ----------------------------------------------------------------
+-- Truncated exponential
+----------------------------------------------------------------
+
+truncatedExponentialEndpoint :: Property
+truncatedExponentialEndpoint = property $ do
+  a <- choose (-100,   100)
+  b <- choose (a+1e-4, 101)
+  k <- choose (0.01,   100)
+  pure $ counterexample ("a = " ++ show a)
+       $ counterexample ("b = " ++ show b)
+       $ counterexample ("k = " ++ show k)
+       $ ioProperty
+       $ propertyAtEndpoints
+           (truncatedExp k (a,b))
+           (\x -> x >= a && x <= b)
+
+prop_TruncatedExponential :: CtxStatTest => Property
+prop_TruncatedExponential = property $ do
+  a <- choose (-100,   100)
+  b <- choose (a+1e-4, 101)
+  k <- choose (0.01,   100)
+  pure $ counterexample ("a = " ++ show a)
+       $ counterexample ("b = " ++ show b)
+       $ counterexample ("k = " ++ show k)
+       $ andersonDarling
+           (truncatedExp k (a,b))
+           (\x -> log1p(-exp(k * (a-x)))
+                - log1p(-exp(k * (a-b)))
+           )
+           (\x -> (k * (a - x))
+                + log1p(-exp(k * (x - b)))
+                - log1p(-exp(k * (a - b)))
+           )
+
+
+----------------------------------------------------------------
 -- Poisson
 ----------------------------------------------------------------
 
 prop_poissonMeanAndVar :: CtxStatTest => Property
 prop_poissonMeanAndVar = property $ do
   seed <- arbitrary
-  λ    <- choose (0.25, 1000)
+  λ    <- choose (0.25, 1e14)
   pure $ ioProperty $ do
     gen <- restore seed
     ks  <- replicateM n_samples $ poisson λ gen
@@ -139,21 +182,22 @@ prop_poissonMeanAndVar = property $ do
     --
     -- It's Poisson distributed with λ=lambda * n_samples.
     -- Normal approximation for quantiles works acceptably here
-    let sum_k = fromIntegral $ sum ks
-        n     = fromIntegral n_samples
-        n1    = λ*n - z_num * sqrt (λ*n)
-        n2    = λ*n + z_num * sqrt (λ*n)
-    -- Variance-like. Again we'll use normal distribution:
+    let sum_k   = fromInteger $ sum $ fromIntegral <$> ks
+        (n1,n2) = additiveCI n_samples z_num
+          λ λ
+    -- Variance-like statistics V=(k-λ)². Again we'll use normal approximation:
     --   μ  = N·λ
     --   σ² = N·(λ + 2λ²)
-    let v  = sum [ sqr (fromIntegral k - λ) | k <- ks ]
-        v1 = n*λ - z_num * sqrt (n*(λ + 2 * (sqr λ)))
-        v2 = n*λ + z_num * sqrt (n*(λ + 2 * (sqr λ)))
+    let v       = sum [ sqr (fromIntegral k - λ) | k <- ks ]
+        (v1,v2) = additiveCI n_samples z_num
+          λ (λ + 2 * (sqr λ))
     pure
       $ counterexample ("seed   = " ++ show seed)
       $ counterexample ("lambda = " ++ show λ)
       $ counterexample ("sum(k) = " ++ show sum_k)
+      $ counterexample ("range  = " ++ show (n1, n2, sum_k >= n1, sum_k <= n2))
       $ counterexample ("var    = " ++ show v)
+      $ counterexample ("range  = " ++ show (v1, v2, v >= v1, v <= v2))
       $ (sum_k >= n1) && (sum_k <= n2) && (v >= v1) && (v <= v2)
   where
     n_samples = 100 * n_per_bin
@@ -177,7 +221,6 @@ prop_Poisson_PMF = property $ do
               k | k == max_n -> logComlCdfPoisson lam k
                 | otherwise  -> logProbPoisson    lam k
           )
-
 
 
 ----------------------------------------------------------------
@@ -214,6 +257,58 @@ prop_binomial_PMF = property $ do
            (n_trial+1)
            (binomial n_trial p)
            (logProbBinomial n_trial p)
+
+prop_binomialMeanAndVar :: CtxStatTest => Property
+prop_binomialMeanAndVar = property $ do
+  seed  <- arbitrary
+  (p,n) <- oneof $ concat
+    [ [ -- Simply large N
+        do p <- choose (0.25, 0.75)
+           n <- choose (100,  10^(15::Int))
+           pure (p,n)
+      ],
+      [ -- Very small p, np≈1
+        do k <- choose (14, 18)
+           x <- choose (0.5, 2)
+           let p = 10 ** (-k)
+           pure (p, floor $ x / p)
+      | finiteBitSize (0::Int) == 64
+      ]
+    ]
+  let q  = 1 - p
+      n' = fromIntegral n :: Double
+  pure $ ioProperty $ do
+    gen <- restore seed
+    ks  <- replicateM n_samples $ binomial n p gen
+    let mu  = n' * p
+        var = n' * p * q
+        -- Mean. Normal approximation is used
+        sum_k   = fromInteger $ sum $ fromIntegral <$> ks
+        (n1,n2) = additiveCI n_samples z_num
+          mu var
+        -- Variance-like statistic V=(k - np)².
+        --   μ  = N · npq
+        --   σ² = N · npq·(1 + 2pq(n-3))
+        v       = sum [ sqr (fromIntegral k - mu) | k <- ks ]
+        (v1,v2) = additiveCI n_samples z_num
+          var
+          (var * (1 + 2*p*q*(n'-3)))
+    pure
+      $ counterexample ("seed   = " ++ show seed)
+      $ counterexample ("p      = " ++ show p)
+      $ counterexample ("n      = " ++ show n)
+      $ counterexample ("sum(k) = " ++ show sum_k)
+      $ counterexample ("range  = " ++ show (n1, n2, sum_k >= n1, sum_k <= n2))
+      $ counterexample ("var    = " ++ show v)
+      $ counterexample ("range  = " ++ show (v1, v2, v >= v1, v <= v2))
+      $ (sum_k >= n1) && (sum_k <= n2) && (v >= v1) && (v <= v2)
+  where
+    n_samples = 100 * n_per_bin
+    sqr x = x * x
+    z_num = invErfc p_val * sqrt 2 -- Quantile for standard normal
+    --
+    NPerBin n_per_bin = ?n_per_bin
+    PValue  p_val     = ?p_val
 
 prop_betaBinomialMean :: CtxStatTest => Property
 prop_betaBinomialMean = property $ do
@@ -378,20 +473,33 @@ prop_ChiSquare = property $ do
 -- Helpers
 ----------------------------------------------------------------
 
-
+additiveCI
+  :: Int    -- N of samples
+  -> Double -- Z-value (number of standard deviations
+  -> Double -- Mean of single sample
+  -> Double -- Variance of single sample
+  -> (Double,Double)
+additiveCI (fromIntegral -> n) z_val μ v
+  = ( m - d, m + d )
+  where m = n * μ
+        d = z_val * sqrt (n * v)
 
 -- Check that generated value satisfy property at maximum and minimum
 -- values produced by generator. Suitable for generators using
 -- inversion method.
 propertyAtEndpoints
-  :: (forall g. StatefulGen g IO => g -> IO a) -- Generator
+  :: Show a
+  => (forall g. StatefulGen g IO => g -> IO a) -- Generator
   -> (a -> Bool)                               -- Property
   -> IO ()
 propertyAtEndpoints gen prop = do
   do x <- gen (ConstGen 0)
-     assertBool ("n=0") (prop x)
+     assertBool ("n=0; x="++show x) (prop x)
   do x <- gen (ConstGen maxBound)
-     assertBool ("n=maxBound") (prop x)
+     assertBool ("n=maxBound; x="++show x) (prop x)
+  -- Two tailed inversion uses 2**63 as p=0
+  do x <- gen (ConstGen (2^(63::Int)))
+     assertBool ("n=2^63; x="++show x) (prop x)
 
 
 
