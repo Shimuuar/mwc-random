@@ -2,23 +2,24 @@
 {-# LANGUAGE ImplicitParams   #-}
 {-# LANGUAGE LambdaCase       #-}
 {-# LANGUAGE RankNTypes       #-}
+{-# LANGUAGE TypeApplications #-}
 {-# LANGUAGE ViewPatterns     #-}
 -- |
 module TST.Distr (tests) where
 
 import Control.Monad
-import Data.List (sort)
+import Data.Word
 import qualified Data.Vector.Unboxed as U
-import qualified Data.Vector.Unboxed.Mutable as MVU
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck
 import Numeric.SpecFunctions (erfc,invErfc,incompleteGamma,incompleteBeta,logFactorial,logChoose,log1p,expm1)
 
-import TST.Utils
 import System.Random.Stateful
-import System.Random.MWC
-import System.Random.MWC.Distributions
+import System.Random.MWC               as MWC
+import System.Random.MWC.Distributions as MWC
+import TST.Utils
+import TST.StatTest
 
 
 tests :: (CtxStatTest) => GenIO -> TestTree
@@ -41,6 +42,24 @@ tests g0 = testGroup "Distributions"
     [ testProperty "PMF"           $ prop_binomial_PMF
     , testProperty "beta-binomial" $ prop_betaBinomialMean
     ]
+  , testGroup "categorical"
+    [ categoricalTest [1]
+    , categoricalTest [0.5,  0.5]
+    , categoricalTest [0.25, 0.25, 0.25, 0.25]
+    , categoricalTest [0.25, 0.5,  0.25]
+    , categoricalTest [1/3,  1/3,  1/3]
+    , categoricalTest [0.1,  0.9]
+    , categoricalTest (replicate 10 0.1)
+    ]
+  , testGroup "logCategorical"
+    [ logCategoricalTest [1]
+    , logCategoricalTest [0.5,  0.5]
+    , logCategoricalTest [0.25, 0.25, 0.25, 0.25]
+    , logCategoricalTest [0.25, 0.5,  0.25]
+    , logCategoricalTest [1/3,  1/3,  1/3]
+    , logCategoricalTest [0.1,  0.9]
+    , logCategoricalTest (replicate 10 0.1)
+    ]
   , testGroup "beta"
     [ testProperty "CDF" $ prop_Beta
     ]
@@ -60,7 +79,31 @@ tests g0 = testGroup "Distributions"
     [ testProperty "standard" $ prop_Standard
     , testProperty "normal"   $ prop_Normal
     ]
+  , testGroup "uniform"
+    -- Here we specifically test uniform generator implemented in this
+    -- library
+    [ testProperty "Word8" prop_uniformWord8
+    ]
   ]
+
+----------------------------------------------------------------
+-- Uniform
+----------------------------------------------------------------
+
+prop_uniformWord8 :: CtxStatTest => Property
+prop_uniformWord8 = property $ do
+  a0 <- arbitrary @Word8
+  b0 <- arbitrary @Word8
+  let a = min a0 b0 :: Word8
+      b = max a0 b0 :: Word8
+      n = fromIntegral $ b - a + 1 :: Int
+  pure $ counterexample ("a = " ++ show a)
+       $ counterexample ("b = " ++ show b)
+       $ chi2test
+          n
+          (fmap (\i -> fromIntegral (i - a)) . MWC.uniformR (a, b))
+          (\_ -> 1 / fromIntegral n)
+
 
 ----------------------------------------------------------------
 -- Exponential
@@ -204,6 +247,32 @@ betaBinomial a b n g = do
 
 
 ----------------------------------------------------------------
+-- Categorical
+----------------------------------------------------------------
+
+categoricalTest :: CtxStatTest => [Double] -> TestTree
+categoricalTest ps
+  = testProperty (show ps)
+  $ chi2test
+      (length ps)
+      (MWC.categorical probs)
+      (\i -> log $ probs U.! i)
+  where
+    probs = U.fromList ps
+
+logCategoricalTest :: CtxStatTest => [Double] -> TestTree
+logCategoricalTest ps
+  = testProperty (show ps)
+  $ chi2test
+      (length ps)
+      (MWC.logCategorical logWeights)
+      (\i -> log $ probs U.! i)
+  where
+    probs      = U.fromList ps
+    logWeights = U.map log probs
+
+
+----------------------------------------------------------------
 -- Beta
 ----------------------------------------------------------------
 
@@ -309,78 +378,6 @@ prop_ChiSquare = property $ do
 -- Helpers
 ----------------------------------------------------------------
 
-chi2test :: (CtxStatTest) 
-         => Int               -- N of bins
-         -> (GenIO -> IO Int) -- Generator
-         -> (Int -> Double)   -- bin log-probability
-         -> Property
-chi2test n_bin gen logPMF = property $ do
-  seed <- arbitrary
-  pure $ ioProperty $ do
-    g    <- restore seed
-    hist <- do
-      buf <- MVU.new n_bin
-      replicateM_ n_samples $
-        MVU.modify buf (+(1::Int)) =<< gen g
-      U.unsafeFreeze buf
-    -- Here we compute twice log of likelihood ratio. Alternative
-    -- hypothesis is some distribution which fits data perfectly
-    --
-    -- Asymtotically it's ditributed as χ² with N[bin]-1 degrees of
-    -- freedom
-    let likelihood _ 0
-          = 0
-        likelihood k (fromIntegral -> n_obs)
-          = n_obs * (log (n_obs / n_samples') - logPMF k)
-    let logL = 2 * U.sum (U.imap likelihood hist)
-    let significance = 1 - cumulativeChi2 (n_bin - 1) logL
-    pure $ counterexample "----"
-         $ counterexample ("N[bin] = " ++ show n_bin)
-         $ counterexample ("p-val  = " ++ show significance)
-         $ counterexample ("chi2   = " ++ show logL)
-         $ significance > p_val
-  where
-    n_samples  = n_bin * n_per_bin
-    n_samples' = fromIntegral n_samples
-    NPerBin n_per_bin = ?n_per_bin
-    PValue  p_val     = ?p_val
-
-
--- Anderson-Darling test. Since we know what distribution we're
--- sampling from we're dealing with completely specified hypothesis
--- and test statistic is distribution independent.
-andersonDarling
-  :: CtxStatTest
-  => (GenIO -> IO Double) -- Generator
-  -> (Double -> Double)   -- log CDF
-  -> (Double -> Double)   -- log SF  (Survival Function)
-  -> Property
-andersonDarling gen logCDF logSF = property $ do
-  seed <- arbitrary
-  pure $ ioProperty $ do
-    g  <- restore seed
-    xs <- sort <$> replicateM n_samples (gen g)
-    let a2 = -n - sum [ (2*i-1)/n * (logCDF x + logSF y)
-                      | (i,x,y) <- zip3 [1..] xs (reverse xs)
-                      ]
-
-    let significance = andersonDarlingPValue a2
-    pure $ counterexample ("A2    = " ++ show a2)
-         $ counterexample ("p-val = " ++ show significance)
-         $ significance > ?p_val
-  where
-    n_samples = 50 * n_per_bin         -- somewhat arbitrary choice
-    n         = fromIntegral n_samples
-    --
-    NPerBin n_per_bin = ?n_per_bin
-
-
--- Compute critical value using approximation proposed by
--- SinclairSpurr1988. It gives good precision for small p, less than
--- 0.01 or so and easy to compute. We're working with much smaller p.
-andersonDarlingPValue :: Double -> PValue
-andersonDarlingPValue x
-  = PValue $ sqrt (3 / pi) * exp( -x) / sqrt x
 
 
 -- Check that generated value satisfy property at maximum and minimum
@@ -421,11 +418,6 @@ logProbPoisson lam i = log lam * fromIntegral i - logFactorial i - lam
 
 logComlCdfPoisson :: Double -> Int -> Double
 logComlCdfPoisson lam i = log $ incompleteGamma (fromIntegral (i :: Int)) lam
-
-cumulativeChi2 :: Int -> Double -> Double
-cumulativeChi2 (fromIntegral -> ndf) x
-  | x <= 0    = 0
-  | otherwise = incompleteGamma (ndf/2) (x/2)
 
 cumulativeStudentT :: Double -> Double -> Double
 cumulativeStudentT ndf x
