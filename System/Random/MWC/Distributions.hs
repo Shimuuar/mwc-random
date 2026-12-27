@@ -295,11 +295,33 @@ beta :: StatefulGen g m
      -> g                 -- ^ Generator
      -> m Double
 {-# INLINE beta #-}
-beta a b gen = do
-  -- FIXME: add validation
-  x <- stdGammaWorker a gen
-  y <- stdGammaWorker b gen
-  return $! x / (x+y)
+beta a b gen
+  -- Johnk's algorithm (1964)
+  | a <= 1 && b <= 1
+  = betaJohnk
+  -- Standard construction as ratio of two gamma variables
+  | (a > 1 || b > 1) && not (isInfinite a) && not (isInfinite b)
+  = do x <- stdGammaWorker a gen
+       y <- stdGammaWorker b gen
+       return $! x / (x+y)
+  | otherwise
+  = pkgError "beta" $ "alpha and beta must be positive, got " ++ show (a,b)
+  where
+    betaJohnk = do
+      ua <- uniformDoublePositive01M gen
+      ub <- uniformDoublePositive01M gen
+      let x   = ua ** (1/a)
+          y   = ub ** (1/b)
+          x_y = x + y
+      if | x_y <= 0  -> pure $! do
+             -- Both values underflowed. Switch to log scale (approach copied from numpy)
+             let lx = log ua / a
+                 ly = log ub / b
+                 d  = lx - ly
+             if | d > 0     -> exp $ negate $ log1p $ exp (-d)
+                | otherwise -> exp $ d - log1p (exp d)
+         | x_y <= 1  -> pure $! x / x_y
+         | otherwise -> betaJohnk
 
 -- | Random variate generator for Dirichlet distribution
 dirichlet :: (StatefulGen g m, Traversable t)
