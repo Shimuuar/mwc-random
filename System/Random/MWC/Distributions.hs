@@ -340,7 +340,7 @@ bernoulli :: StatefulGen g m
           -> g                 -- ^ Generator
           -> m Bool
 {-# INLINE bernoulli #-}
-bernoulli p gen = (< p) <$> uniformDoublePositive01M gen
+bernoulli p gen = (<= p) <$> uniformDoublePositive01M gen
 
 -- | Random variate generator for categorical distribution.
 --
