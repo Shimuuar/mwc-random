@@ -775,15 +775,17 @@ poissonAtkinson lambda gen = loop where
 -- | Random variate generator for the Weibull distribution.
 weibull :: StatefulGen g m
         => Double             -- ^ Shape parameter of the distribution. Must be nonnegative.
-        -> Double             -- ^ Scale parameter
+        -> Double             -- ^ Scale parameter (\(+\infty\) is accepted)
         -> g                  -- ^ Generator
         -> m Double
 {-# INLINE weibull #-}
 weibull k lambda gen
-  | k <  0    = pkgError "weibull " "`k` must be nonnegative"
-  | k == 0    = return 0
-  | otherwise = do e <- exponential 1 gen
-                   return $! lambda * e ** (1.0 / k)
+  | k == 0 = return 0
+  | k > 0  = do
+      e <- exponential 1 gen
+      return $! lambda * e ** (1.0 / k)
+  | otherwise = pkgError "weibull" $ "`k` must be nonnegative, got: " ++ show k
+
 
 -- | Random variate generator for the Stundent's t-distribution.
 tStudent :: StatefulGen g m
@@ -792,10 +794,10 @@ tStudent :: StatefulGen g m
          -> m Double
 {-# INLINE tStudent #-}
 tStudent df gen
-  | df <= 0   = pkgError "tStudent" "number of degrees of freedom must be positive"
+  | not (df > 0) || isInfinite df = pkgError "tStudent" "number of degrees of freedom must be positive"
   | otherwise = do
       num   <- standard gen
-      denom <- gamma (df / 2) 1 gen
+      denom <- stdGammaWorker (df / 2) gen
       return $! sqrt (df / 2) * num / sqrt denom
 
 

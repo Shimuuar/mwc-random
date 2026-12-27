@@ -10,7 +10,6 @@ module TST.Distr (tests) where
 import Control.Monad
 import Data.Word
 import Data.Bits (finiteBitSize)
-import Data.List (sort)
 import qualified Data.Vector.Unboxed as U
 import Test.Tasty
 import Test.Tasty.HUnit
